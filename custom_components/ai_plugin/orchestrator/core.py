@@ -628,6 +628,7 @@ class Orchestrator(
         user_id: str | None = None,
         on_delta=None,
         sentence_trigger=None,  # Callable[[], Awaitable[str | None]] | None
+        on_llm_start=None,
     ) -> str:
         """Process a user message and return the assistant's reply.
 
@@ -1115,6 +1116,11 @@ class Orchestrator(
             # 5. Call LLM — native tool loop when tools available, plain
             #    completion otherwise.
             sent_messages = len(messages)
+            if on_llm_start is not None:
+                try:
+                    on_llm_start()
+                except Exception:  # noqa: BLE001
+                    _LOGGER.debug("AI Plugin: LLM-start callback failed", exc_info=True)
             try:
                 if tool_schemas:
                     reply, tool_msgs = await self._tool_loop(
