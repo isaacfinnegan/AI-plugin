@@ -12,6 +12,7 @@ import re
 
 from homeassistant.core import Context, HomeAssistant
 
+from ..authorization import async_authorize_targets
 from ..i18n import L
 from . import registry
 from .registry import _caller_area_id, _entry_area_id, dr, er
@@ -122,6 +123,7 @@ async def async_try_action_shortcut(
     *,
     lang: str = "en",
     device_id: str | None = None,
+    context: Context | None = None,
 ) -> tuple[bool, str] | None:
     """Pre-LLM shortcut: turn a single named device on/off, in any language.
 
@@ -152,13 +154,20 @@ async def async_try_action_shortcut(
     if not entity_id:
         return None
 
+    # Authorize exactly the one leaf entity that is dispatched below; a group
+    # named by the user is denied rather than expanded.
+    if not await async_authorize_targets(
+        hass, context, (entity_id,), lambda eid: registry.is_exposed(hass, eid)
+    ):
+        return (True, "Action denied: you are not authorized to control this device.")
+
     try:
         await hass.services.async_call(
             service_domain,
             service,
             {"entity_id": entity_id},
             blocking=True,
-            context=Context(),
+            context=context,
         )
     except Exception:  # noqa: BLE001
         _LOGGER.exception(

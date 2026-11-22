@@ -130,7 +130,8 @@
           "tools": "Tools",
           "advanced": "Advanced",
           "mcp_servers": "MCP servers",
-          "voice_id": "Voice recognition"
+          "voice_id": "Voice recognition",
+          "ha_api_policy": "Home Assistant tool access"
         }
       },
       "provider_settings": {
@@ -396,6 +397,15 @@
           "tool_move_music": "\"Move the music to the bedroom\". Needs Music Assistant.",
           "tool_find_phone": "\"Where is my phone?\" rings the phone of the person asking."
         }
+      },
+      "ha_api_policy": {
+        "title": "Home Assistant tool access",
+        "description": "Select the API and confirm this entry’s access. Read-only permits only tools explicitly marked read-only. Changes may enable actions. Only Assist is currently available; external and administrative APIs are not migrated automatically.",
+        "data": {
+          "api": "API",
+          "read_only": "Read-only",
+          "confirm": "I confirm this access policy"
+        }
       }
     },
     "error": {
@@ -407,7 +417,8 @@
       "model_required": "Enter a model name.",
       "invalid_url": "Enter a valid URL (e.g. http://localhost:11434/v1)",
       "searxng_unreachable": "Could not reach your SearXNG instance. Check the URL.",
-      "command_required": "Enter a command to run."
+      "command_required": "Enter a command to run.",
+      "ha_policy_invalid": "Select a supported API and confirm the access policy."
     },
     "abort": {
       "voice_id_disabled": "Turn on voice recognition in Settings first.",
@@ -416,7 +427,14 @@
       "voice_id_enroll_started": "Enrollment started — {satellite} is asking its first question.",
       "voice_id_nothing_enrolled": "No voices are enrolled.",
       "voice_id_deleted": "Voice deleted.",
-      "voice_id_enroll_armed": "The satellite could not be started. Say the wake word to {satellite} within 5 minutes and it will start asking its questions."
+      "voice_id_enroll_armed": "The satellite could not be started. Say the wake word to {satellite} within 5 minutes and it will start asking its questions.",
+      "ha_policy_admin_required": "An authenticated administrator must change this policy."
+    }
+  },
+  "issues": {
+    "ha_api_policy_review": {
+      "title": "Review AI Plugin Home Assistant tool access",
+      "description": "Home Assistant tools are disabled because their previous settings could not be migrated safely. Open AI Plugin → Configure → Home Assistant tool access, select your access and confirm it. Review the read-only setting before enabling actions."
     }
   }
 }

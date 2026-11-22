@@ -18,6 +18,11 @@ import logging
 from typing import Any
 
 from .. import satellite_speech
+from ..action_denied import ActionDenied
+from ..delivery_authorization import (
+    async_authorize_person,
+    async_authorize_satellite_delivery,
+)
 from ..i18n import L
 
 _LOGGER = logging.getLogger(__name__)
@@ -76,6 +81,7 @@ async def async_broadcast(
     *,
     language: str | None,
     device_id: str | None = None,
+    context=None,
 ) -> str:
     """Speak the message in every other room. Never raises; errors go back to
     the model. The room that asked hears the reply instead."""
@@ -84,15 +90,22 @@ async def async_broadcast(
     if not message:
         return "[Not said: 'message' must say what to announce.]"
     try:
-        devices = satellite_speech.announcing_satellites(hass, besides=device_id)
+        # The set is frozen once: what is authorized is what is spoken to.
+        devices = tuple(satellite_speech.announcing_satellites(hass, besides=device_id))
         if not devices:
             return "[Not said: there is no other satellite to hear it. Tell the user.]"
+        devices = await async_authorize_satellite_delivery(
+            hass, context, devices, own_device_id=device_id, broadcast=True
+        )
         spoken = 0
         for device in devices:
             if await satellite_speech.async_announce(
-                hass, device, "scheduled_say", lang, label=message
+                hass, device, "scheduled_say", lang, label=message, context=context
             ):
                 spoken += 1
+    except ActionDenied as denied:
+        _LOGGER.info("AI Plugin: broadcast denied (%s)", denied.reason)
+        return denied.message
     except Exception as exc:  # noqa: BLE001
         _LOGGER.exception("AI Plugin: broadcast failed")
         return f"[Not said: {exc}]"
@@ -110,10 +123,16 @@ async def async_tell(
     language: str | None,
     resolve_person: Callable[[str], str | None],
     sender_name: str | None = None,
+    device_id: str | None = None,
+    context=None,
 ) -> str:
-    """Deliver the message. Never raises; errors go back to the model."""
+    """Deliver the message. Never raises; errors go back to the model.
+
+    ``device_id`` is the satellite the request came from: the only room the
+    user may speak in without an explicit grant.
+    """
     from ..shortcuts.phone import (  # noqa: PLC0415
-        async_notify_person,
+        async_notify_phones,
         people_with_phones,
         phones_of,
     )
@@ -129,25 +148,37 @@ async def async_tell(
     try:
         if person:
             person_id = resolve_person(person)
-            if person_id is None or not phones_of(hass, person_id):
-                known = ", ".join(sorted(people_with_phones(hass).values())) or "nobody"
-                return f"[Not sent: no phone known for {person}. People with a phone: {known}.]"
+            known = ", ".join(sorted(people_with_phones(hass).values())) or "nobody"
+            unknown = f"[Not sent: no phone known for {person}. People with a phone: {known}.]"
+            if person_id is None:
+                return unknown
+            # Frozen once: these phones are authorized and these are sent to.
+            phones = tuple(phones_of(hass, person_id))
+            await async_authorize_person(hass, context, person_id)
+            if not phones:
+                return unknown
             title = (
                 L.template("message_title_from", lang, name=sender_name)
                 if sender_name else L.template("message_title", lang)
             )
-            if not await async_notify_person(hass, person_id, title, message):
+            if not await async_notify_phones(hass, phones, title, message, context=context):
                 return f"[Not sent: {person}'s phone did not take it.]"
             return f"Sent to {person}'s phone: {message}."
-        device_id = satellite_speech.satellite_in_area(hass, area)
-        if device_id is None:
+        target = satellite_speech.satellite_in_area(hass, area)
+        if target is None:
             return f"[Not said: there is no satellite in {area}. Tell the user.]"
+        (target,) = await async_authorize_satellite_delivery(
+            hass, context, (target,), own_device_id=device_id
+        )
         spoken = await satellite_speech.async_announce(
-            hass, device_id, "scheduled_say", lang, label=message
+            hass, target, "scheduled_say", lang, label=message, context=context
         )
         if spoken is None:
             return f"[Not said: the satellite in {area} could not play it.]"
         return f"Said in {area}: {message}."
+    except ActionDenied as denied:
+        _LOGGER.info("AI Plugin: tell denied (%s)", denied.reason)
+        return denied.message
     except Exception as exc:  # noqa: BLE001
         _LOGGER.exception("AI Plugin: tell failed")
         return f"[Not sent: {exc}]"

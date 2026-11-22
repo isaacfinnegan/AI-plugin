@@ -19,6 +19,10 @@ from custom_components.ai_plugin.tools.ha_local import (
     TOOL_SCHEMAS,
 )
 
+from .shortcut_auth import MEMBER_CTX, install_auth
+
+pytestmark = pytest.mark.usefixtures("expose_all_to_conversation")
+
 _MODES = ["heat", "off", "auto"]
 
 
@@ -50,6 +54,7 @@ def _make_hass(areas, entities, states: dict, caller_area: str | None = None):
     hass.services.async_call = AsyncMock()
     hass.states = MagicMock()
     hass.states.get.side_effect = lambda eid: states.get(eid)
+    install_auth(hass)
     return hass, area_reg, ent_reg, dev_reg
 
 
@@ -108,7 +113,8 @@ async def test_back_to_auto_from_the_bathroom(registries) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
     out = await HALocalToolRegistry(hass).call_tool(
-        "set_climate_mode", {"mode": "auto"}, device_id="sat"
+        "set_climate_mode", {"mode": "auto"}, device_id="sat",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert "was heat" in out
@@ -119,14 +125,14 @@ async def test_back_to_auto_from_the_bathroom(registries) -> None:
 async def test_schedule_words_mean_auto(registries, spoken) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
-    await HALocalToolRegistry(hass)._set_climate_mode(mode=spoken)
+    await HALocalToolRegistry(hass)._set_climate_mode(mode=spoken, context=MEMBER_CTX)
     assert _mode_calls(hass) == [("climate.thermostat", "auto")]
 
 
 async def test_unsupported_mode_is_refused_without_a_call(registries) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
-    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="cool")
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="cool", context=MEMBER_CTX)
     assert out.startswith("[")
     assert "heat, off, auto" in out
     assert _mode_calls(hass) == []
@@ -135,7 +141,7 @@ async def test_unsupported_mode_is_refused_without_a_call(registries) -> None:
 async def test_unknown_mode_word_is_refused(registries) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
-    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="turbo")
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="turbo", context=MEMBER_CTX)
     assert "unknown mode" in out
     assert _mode_calls(hass) == []
 
@@ -143,7 +149,7 @@ async def test_unknown_mode_word_is_refused(registries) -> None:
 async def test_already_in_mode_reports_it_without_a_call(registries) -> None:
     hass, *regs = _one_thermostat(state="auto")
     registries(*regs)
-    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto")
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", context=MEMBER_CTX)
     assert out == "OK — climate.thermostat already auto"
     assert _mode_calls(hass) == []
 
@@ -151,14 +157,14 @@ async def test_already_in_mode_reports_it_without_a_call(registries) -> None:
 async def test_name_that_matches_nothing_means_the_only_thermostat(registries) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
-    await HALocalToolRegistry(hass)._set_climate_mode(mode="off", name="heating")
+    await HALocalToolRegistry(hass)._set_climate_mode(mode="off", name="heating", context=MEMBER_CTX)
     assert _mode_calls(hass) == [("climate.thermostat", "off")]
 
 
 async def test_room_alias_selects_its_thermostat(registries) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
-    await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", area="living room")
+    await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", area="living room", context=MEMBER_CTX)
     assert _mode_calls(hass) == [("climate.thermostat", "auto")]
 
 
@@ -181,7 +187,8 @@ async def test_several_thermostats_none_here_asks_instead_of_switching_all(
     hass, *regs = _two_thermostats(caller_area="bath")
     registries(*regs)
     out = await HALocalToolRegistry(hass)._set_climate_mode(
-        mode="off", device_id="sat"
+        mode="off", device_id="sat",
+        context=MEMBER_CTX,
     )
     assert "Several thermostats" in out
     assert _mode_calls(hass) == []
@@ -190,7 +197,7 @@ async def test_several_thermostats_none_here_asks_instead_of_switching_all(
 async def test_several_thermostats_uses_the_callers_room(registries) -> None:
     hass, *regs = _two_thermostats(caller_area="bed")
     registries(*regs)
-    await HALocalToolRegistry(hass)._set_climate_mode(mode="off", device_id="sat")
+    await HALocalToolRegistry(hass)._set_climate_mode(mode="off", device_id="sat", context=MEMBER_CTX)
     assert _mode_calls(hass) == [("climate.bedroom", "off")]
 
 
@@ -199,7 +206,7 @@ async def test_several_thermostats_named_room_without_one_is_refused(
 ) -> None:
     hass, *regs = _two_thermostats(caller_area=None)
     registries(*regs)
-    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="off", area="Bathroom")
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="off", area="Bathroom", context=MEMBER_CTX)
     assert out == "No exposed thermostat in Bathroom."
     assert _mode_calls(hass) == []
 
@@ -208,5 +215,5 @@ async def test_service_error_is_reported_as_a_failure(registries) -> None:
     hass, *regs = _one_thermostat()
     registries(*regs)
     hass.services.async_call.side_effect = RuntimeError("cloud timeout")
-    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto")
+    out = await HALocalToolRegistry(hass)._set_climate_mode(mode="auto", context=MEMBER_CTX)
     assert out == "[set_climate_mode failed: cloud timeout]"

@@ -14,6 +14,7 @@ from homeassistant.helpers import (
 )
 
 
+from ...authorization import DENIED, async_authorize_targets, async_can_control_entities
 from .formatting import _s
 
 _LOGGER = logging.getLogger(__name__)
@@ -95,6 +96,7 @@ class MediaToolsMixin:
         exposed_only: bool = True,
         device_id: str | None = None,
         from_taste: bool = False,
+        context=None,
     ) -> str:
         """Search and play music in an area via Music Assistant.
 
@@ -172,11 +174,13 @@ class MediaToolsMixin:
             scope = "exposed " if exposed_only else ""
             return f"No {scope}media_player in {target_area.name}."
 
+        if not await async_authorize_targets(self._hass, context, (entity_id,), self._is_exposed):
+            return DENIED
         title = query
         if from_taste:
-            query, title = await self._taste_playlist(genres)
+            query, title = await self._taste_playlist(genres, context=context)
             media_type = "playlist"
-        await self._set_shuffle(entity_id, from_taste)
+        await self._set_shuffle(entity_id, from_taste, context=context)
 
         try:
             _auto_radio = radio_mode if radio_mode is not None else (media_type == "track")
@@ -190,6 +194,7 @@ class MediaToolsMixin:
                     "radio_mode": _auto_radio,
                 },
                 blocking=True,
+                context=context,
             )
         except Exception as exc:  # noqa: BLE001
             _LOGGER.exception("AI Plugin play_music failed")
@@ -197,7 +202,7 @@ class MediaToolsMixin:
 
         return f"OK — playing {title!r} ({media_type}) on {entity_id}."
 
-    async def _taste_playlist(self, genres: list[str]) -> tuple[str, str]:
+    async def _taste_playlist(self, genres: list[str], context=None) -> tuple[str, str]:
         """A playlist for "play some music": (what to play, its name).
 
         A random genre of the taste, and a random playlist among the top results,
@@ -217,6 +222,7 @@ class MediaToolsMixin:
                     "limit": _TASTE_PLAYLISTS,
                 },
                 blocking=True,
+                context=context,
                 return_response=True,
             )
             playlists = [p for p in (response or {}).get("playlists", []) if p.get("uri")]
@@ -231,7 +237,7 @@ class MediaToolsMixin:
         self._last_taste_playlist = chosen["uri"]
         return chosen["uri"], str(chosen.get("name") or genre).strip()
 
-    async def _set_shuffle(self, entity_id: str, shuffle: bool) -> None:
+    async def _set_shuffle(self, entity_id: str, shuffle: bool, context=None) -> None:
         """On for a playlist chosen from the taste. Off again only where this
         turned it on: an album asked for by name plays in order, but a speaker
         someone shuffles on purpose stays shuffled."""
@@ -248,6 +254,7 @@ class MediaToolsMixin:
                 {"shuffle": shuffle},
                 target={"entity_id": entity_id},
                 blocking=True,
+                context=context,
             )
         except Exception:  # noqa: BLE001 — never a reason not to play
             _LOGGER.debug("AI Plugin play_music: shuffle failed", exc_info=True)
@@ -269,7 +276,7 @@ class MediaToolsMixin:
             and state.state == "playing"
         )
 
-    async def move_music(self, area: str, device_id: str | None = None) -> str:
+    async def move_music(self, area: str, device_id: str | None = None, context=None) -> str:
         """Move what is playing to another room, through Music Assistant."""
         if not self._hass.services.has_service("music_assistant", "transfer_queue"):
             return "[move_music needs Music Assistant. Tell the user.]"
@@ -294,6 +301,17 @@ class MediaToolsMixin:
             if self._hass.states.get(eid).attributes.get("mass_player_type") == "group"
         ]
         source = (groups or playing)[0]
+        # Only ``target`` receives the service call, so it must be an explicit
+        # leaf. ``source`` is only named as the queue to take over; it may be
+        # a Music Assistant group (the queue holder), so it gets the exposure
+        # and control checks but not the leaf check.
+        if not await async_authorize_targets(
+            self._hass, context, (target,), self._is_exposed
+        ) or not (
+            self._is_exposed(source)
+            and await async_can_control_entities(self._hass, context, (source,))
+        ):
+            return DENIED
         try:
             await self._hass.services.async_call(
                 "music_assistant",
@@ -301,6 +319,7 @@ class MediaToolsMixin:
                 target={"entity_id": target},
                 service_data={"source_player": source, "auto_play": True},
                 blocking=True,
+                context=context,
             )
         except Exception as exc:  # noqa: BLE001
             _LOGGER.exception("AI Plugin move_music failed")
@@ -445,6 +464,7 @@ class MediaToolsMixin:
         level: int | None = None,
         device_id: str | None = None,
         name: str | None = None,
+        context=None,
     ) -> str:
         """Pause, resume, skip, stop, mute, or change volume.
 
@@ -554,19 +574,25 @@ class MediaToolsMixin:
                 )
             target_ids.sort()
 
+        target_ids = tuple(target_ids)
+        if not await async_authorize_targets(
+            self._hass, context, target_ids, self._is_exposed
+        ):
+            return DENIED
         service = _MEDIA_COMMAND_SERVICES[command]
         try:
             if command in ("volume_up", "volume_down"):
                 from ...shortcuts.volume import async_step_volume  # noqa: PLC0415
 
-                await async_step_volume(self._hass, target_ids, command)
+                await async_step_volume(self._hass, list(target_ids), command, context=context)
             else:
                 await self._hass.services.async_call(
                     "media_player",
                     service,
                     data or None,
-                    target={"entity_id": target_ids},
+                    target={"entity_id": list(target_ids)},
                     blocking=True,
+                    context=context,
                 )
         except Exception as exc:  # noqa: BLE001
             _LOGGER.exception("AI Plugin media_command %s failed", command)

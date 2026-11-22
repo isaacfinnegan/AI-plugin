@@ -69,7 +69,7 @@ class HALocalToolRegistry(
         if not exposure._EXPOSURE_API_AVAILABLE:
             _LOGGER.warning(
                 "AI Plugin: exposed_entities API unavailable on this HA version — "
-                "exposed_only filter disabled, all registry entities will be shown"
+                "entity exposure checks will fail closed"
             )
 
     @property
@@ -82,11 +82,12 @@ class HALocalToolRegistry(
     def _is_exposed(self, entity_id: str) -> bool:
         """Return True if entity is exposed to the conversation assistant."""
         if not exposure._EXPOSURE_API_AVAILABLE:
-            return True  # Fallback: treat all as exposed on older HA.
+            return False
         try:
             return exposure._ha_should_expose(self._hass, "conversation", entity_id)
         except Exception:  # noqa: BLE001
-            return True  # Fail open — never silently hide entities on error.
+            _LOGGER.warning("AI Plugin: exposure check failed for %s", entity_id, exc_info=True)
+            return False
 
     async def call_tool(
         self,
@@ -97,6 +98,7 @@ class HALocalToolRegistry(
         user_message: str = "",
         available_tools: set[str] | None = None,
         announce_agent_id: str | None = None,
+        context=None,
     ) -> str:
         """Dispatch one tool call. Never raises; errors become string replies.
 
@@ -110,15 +112,14 @@ class HALocalToolRegistry(
             available_tools is None or "HassTurnOn" in available_tools
         )
         try:
-            exposed_only = arguments.get("exposed_only", True)
-            if not isinstance(exposed_only, bool):
-                exposed_only = True
+            # Exposure is policy, not a model-controlled tool argument.
+            exposed_only = True
 
             if name in _TIMER_INTENTS:
                 return await self._call_timer_intent(
                     name, arguments, device_id=device_id, language=language,
                     user_message=user_message,
-                    announce_agent_id=announce_agent_id,
+                    announce_agent_id=announce_agent_id, context=context,
                 )
 
             if name == "list_areas":
@@ -144,7 +145,7 @@ class HALocalToolRegistry(
             if name == "get_entity":
                 return await self._get_entity(
                     _s(arguments.get("name_or_id")).strip(),
-                    exposed_only=exposed_only,
+                    exposed_only=exposed_only, context=context,
                 )
             if name == "search_entities":
                 limit = arguments.get("limit")
@@ -195,7 +196,7 @@ class HALocalToolRegistry(
                     exposed_only=exposed_only,
                     device_id=device_id,
                     allow_sweep=said_all_b,
-                    color=colour_b,
+                    color=colour_b, context=context,
                 )
 
             if name == "set_area_state":
@@ -340,7 +341,7 @@ class HALocalToolRegistry(
                     action=_s(arguments.get("action")).strip(),
                     exposed_only=exposed_only,
                     device_id=device_id,
-                    except_areas=excepts or None,
+                    except_areas=excepts or None, context=context,
                 )
             if name == "set_climate_mode":
                 return await self._set_climate_mode(
@@ -348,7 +349,7 @@ class HALocalToolRegistry(
                     name=_s(arguments.get("name")).strip() or None,
                     area=_s(arguments.get("area")).strip() or None,
                     exposed_only=exposed_only,
-                    device_id=device_id,
+                    device_id=device_id, context=context,
                 )
             if name == "play_music":
                 return await self._play_music(
@@ -358,7 +359,7 @@ class HALocalToolRegistry(
                     radio_mode=arguments.get("radio_mode"),
                     exposed_only=exposed_only,
                     device_id=device_id,
-                    from_taste=str(arguments.get("from_taste")).lower() == "true",
+                    from_taste=str(arguments.get("from_taste")).lower() == "true", context=context,
                 )
             if name == "media_command":
                 return await self._media_command(
@@ -367,7 +368,7 @@ class HALocalToolRegistry(
                     exposed_only=exposed_only,
                     level=arguments.get("level"),
                     device_id=device_id,
-                    name=_s(arguments.get("name")).strip() or None,
+                    name=_s(arguments.get("name")).strip() or None, context=context,
                 )
             return f"[Unknown local tool: {name!r}]"
         except Exception as exc:  # noqa: BLE001

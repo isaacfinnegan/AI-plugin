@@ -44,6 +44,7 @@ from ..const import (
     ERROR_MODEL_NO_TOOLS,
     ERROR_MODEL_REQUIRED,
 )
+from ..ha_policy import ASSIST, POLICY_KEY, valid_policy
 from ..exceptions import CannotConnect
 from ..option_values import merge_advanced_options
 from ..providers.openai_compat import (
@@ -100,8 +101,44 @@ class AIPluginOptionsFlow(MCPServerStepsMixin, VoiceIDStepsMixin, config_entries
             step_id="init",
             menu_options=[
                 "provider_settings", "web_search", "memory", "tools", "advanced",
-                "mcp_servers", "voice_id",
+                "mcp_servers", "voice_id", "ha_api_policy",
             ],
+        )
+
+    async def async_step_ha_api_policy(
+        self, user_input: dict[str, Any] | None = None
+    ) -> config_entries.FlowResult:
+        """Require an administrator to explicitly select and confirm policy."""
+        # Options flow context does not include the caller in HA's HTTP API.
+        # Require the authenticated request itself, not caller-supplied flow data.
+        from homeassistant.components.http.const import KEY_AUTHENTICATED, KEY_HASS_USER
+        from homeassistant.helpers.http import current_request
+
+        request = current_request.get()
+        user = request.get(KEY_HASS_USER) if request and request.get(KEY_AUTHENTICATED) else None
+        if user is None or not user.is_admin:
+            return self.async_abort(reason="ha_policy_admin_required")
+        errors = {}
+        if user_input is not None:
+            if (user_input.get("api") != ASSIST
+                or type(user_input.get("read_only")) is not bool
+                or user_input.get("confirm") is not True):
+                errors["base"] = "ha_policy_invalid"
+            else:
+                self._options[POLICY_KEY] = {
+                    "status": "active", "api": ASSIST,
+                    "read_only": user_input["read_only"],
+                }
+                return self.async_create_entry(title="", data=self._options)
+        current = self._options.get(POLICY_KEY)
+        read_only = current["read_only"] if valid_policy(current) else True
+        return self.async_show_form(
+            step_id="ha_api_policy", errors=errors,
+            data_schema=vol.Schema({
+                vol.Required("api", default=ASSIST): vol.In([ASSIST]),
+                vol.Required("read_only", default=read_only): bool,
+                vol.Required("confirm", default=False): bool,
+            }),
         )
 
     # ── Provider settings ────────────────────────────────────────────────────

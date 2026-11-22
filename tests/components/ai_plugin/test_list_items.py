@@ -62,5 +62,5 @@ async def test_one_item_is_added_as_it_was() -> None:
     await orch._dispatch_tool("HassListAddItem", {"item": "Greek yogurt", "name": "x"}, None)
 
     orch._mcp.call_tool.assert_awaited_once_with(
-        "HassListAddItem", {"item": "Greek yogurt", "name": "x"}, device_id=None, user_id=None
+        "HassListAddItem", {"item": "Greek yogurt", "name": "x"}, device_id=None, user_id=None, context=None
     )

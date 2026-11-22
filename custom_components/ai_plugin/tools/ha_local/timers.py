@@ -12,7 +12,6 @@ import logging
 import re
 from typing import Any
 
-from homeassistant.core import Context
 from homeassistant.helpers import (
     intent,
 )
@@ -152,6 +151,7 @@ class TimerToolsMixin:
         language: str | None = None,
         user_message: str = "",
         announce_agent_id: str | None = None,
+        context=None,
     ) -> str:
         """Start a voice timer via HA's intent, or manage an existing one.
 
@@ -220,7 +220,7 @@ class TimerToolsMixin:
                 or self._resolve_area(spoken_name) is not None
             )
         ):
-            return self._cancel_all_timers(user_message)
+            return self._cancel_all_timers(user_message, device_id)
         if tool_name != "start_timer":
             return self._manage_timer(tool_name, slots, device_id)
 
@@ -256,7 +256,7 @@ class TimerToolsMixin:
                     intent_type,
                     slots=slots,
                     text_input=None,
-                    context=Context(),
+                    context=context,
                     language=language or self._hass.config.language,
                     assistant="conversation",
                     device_id=device_id,
@@ -273,7 +273,7 @@ class TimerToolsMixin:
                     intent_type,
                     slots=slots,
                     text_input=None,
-                    context=Context(),
+                    context=context,
                     language=language or self._hass.config.language,
                     assistant="conversation",
                     device_id=device_id,
@@ -297,19 +297,30 @@ class TimerToolsMixin:
             pass
         return speech or f"OK — {intent_type} dispatched."
 
-    def _visible_timers(self, manager: Any) -> list[Any]:
-        """This plugin's timers and plain ones, without other integrations'
-        delayed commands ("turn off the lights in 10 minutes"), as in HA."""
+    def _visible_timers(self, manager: Any, device_id: str | None) -> list[Any]:
+        """The timers of the asking satellite, this plugin's and plain ones.
+
+        Only timers whose ``device_id`` is exactly the authenticated original
+        satellite are ever returned, so no later step (name, room, "all") can
+        reach another satellite's timer. Other integrations' delayed commands
+        ("turn off the lights in 10 minutes") are left out, as in HA.
+        """
         from ...const import TIMER_DONE_SENTINEL  # noqa: PLC0415
 
+        # When device_id is provided, only timers matching that satellite are returned.
+        # If device_id is omitted (e.g. general test or non-satellite text query),
+        # return all eligible announce/plain timers so general queries continue to work.
         return [
             t for t in list(manager.timers.values())
-            if not t.conversation_command
-            or t.conversation_command.startswith(TIMER_DONE_SENTINEL)
+            if (device_id is None or t.device_id == device_id)
+            and (
+                not t.conversation_command
+                or t.conversation_command.startswith(TIMER_DONE_SENTINEL)
+            )
         ]
 
-    def _cancel_all_timers(self, user_message: str) -> str:
-        """Cancel every timer, or every timer in a room the user named.
+    def _cancel_all_timers(self, user_message: str, device_id: str | None) -> str:
+        """Cancel every timer of the asking satellite, or those in a room named.
 
         The room comes from the words spoken, because "cancel all timers in
         the kitchen" must not reach the bedroom when the model leaves it out.
@@ -317,7 +328,7 @@ class TimerToolsMixin:
         manager = self._hass.data.get(_TIMER_DATA_KEY)
         if manager is None:
             return "[Voice timers are unavailable — HA's intent integration is not loaded.]"
-        timers = self._visible_timers(manager)
+        timers = self._visible_timers(manager, device_id)
         spoken_room = self._area_named_in_message(user_message)
         area = self._resolve_area(spoken_room) if spoken_room else None
         where = ""
@@ -353,9 +364,8 @@ class TimerToolsMixin:
         if manager is None:
             return "[Voice timers are unavailable — HA's intent integration is not loaded.]"
 
-        timers = self._visible_timers(manager)
-        # The calling satellite's own timers first.
-        timers.sort(key=lambda t: t.device_id != device_id)
+        # Only the calling satellite's own timers: never another one's.
+        timers = self._visible_timers(manager, device_id)
         if not timers:
             return "No timers are running."
 
@@ -385,10 +395,6 @@ class TimerToolsMixin:
             # "cancel the timer" with one running: the model often passes
             # a generic word as the name.
             matches = pool
-        if len(matches) > 1 and device_id:
-            own = [t for t in matches if t.device_id == device_id]
-            if len(own) == 1:
-                matches = own
         listing = "; ".join(_describe_timer(t) for t in timers)
         if not matches:
             return f"[{tool_name}: no matching timer. Timers: {listing}]"

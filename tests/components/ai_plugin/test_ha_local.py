@@ -13,6 +13,22 @@ from custom_components.ai_plugin.tools.ha_local import (
     TOOL_SCHEMAS,
 )
 
+from homeassistant.core import Context
+
+from custom_components.ai_plugin.authorization import DENIED
+
+from .shortcut_auth import (
+    INACTIVE_ID,
+    MEMBER_CTX,
+    MEMBER_ID,
+    READ_ONLY_ID,
+    assert_acted_as,
+    install_auth,
+    make_user,
+)
+
+pytestmark = pytest.mark.usefixtures("expose_all_to_conversation")
+
 
 # ── registry stubs ────────────────────────────────────────────────────────────
 
@@ -79,9 +95,15 @@ def _make_hass(
     hass.services = MagicMock()
     hass.services.async_call = AsyncMock(side_effect=service_side_effect)
 
-    # states (not needed for set_area_state, but stub to None)
+    # Every registered entity has a state (authorization reads it to expand
+    # groups); tests that care replace ``hass.states.get``.
     hass.states = MagicMock()
-    hass.states.get.return_value = None
+    hass.states.get.side_effect = lambda eid: (
+        SimpleNamespace(state="on", attributes={}) if eid in ent_reg.entities else None
+    )
+
+    # The caller is an authenticated member who may control everything.
+    install_auth(hass)
 
     return hass, area_reg, ent_reg, dev_reg
 
@@ -148,6 +170,7 @@ async def test_set_area_state_bad_domain(patched_registries) -> None:
     out = await reg.call_tool(
         "set_area_state",
         {"area": "kitchen", "domain": "heater", "action": "turn_on"},
+        context=MEMBER_CTX,
     )
     assert out.startswith("Domain 'heater' not supported")
     hass.services.async_call.assert_not_called()
@@ -163,6 +186,7 @@ async def test_set_area_state_bad_action_for_climate(patched_registries) -> None
     out = await reg.call_tool(
         "set_area_state",
         {"area": "kitchen", "domain": "climate", "action": "toggle"},
+        context=MEMBER_CTX,
     )
     assert "climate does not support toggle" in out
     hass.services.async_call.assert_not_called()
@@ -178,6 +202,7 @@ async def test_set_area_state_unknown_area(patched_registries) -> None:
     out = await reg.call_tool(
         "set_area_state",
         {"area": "garden", "domain": "light", "action": "turn_off"},
+        context=MEMBER_CTX,
     )
     assert out.startswith("Unknown area 'garden'")
     hass.services.async_call.assert_not_called()
@@ -201,6 +226,7 @@ async def test_set_area_state_success_light_turn_off(patched_registries) -> None
     out = await reg.call_tool(
         "set_area_state",
         {"area": "kitchen", "domain": "light", "action": "turn_off"},
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK — turn_off 3 light(s) in Kitchen")
     assert "light.ceiling" in out and "light.counter" in out and "light.dining" in out
@@ -227,6 +253,7 @@ async def test_set_area_state_cover_open_uses_open_cover(patched_registries) -> 
     out = await reg.call_tool(
         "set_area_state",
         {"area": "hobbyroom", "domain": "cover", "action": "turn_on"},
+        context=MEMBER_CTX,
     )
     assert "OK — turn_on 1 cover(s) in Hobbyroom" in out
 
@@ -249,6 +276,7 @@ async def test_set_area_state_no_exposed_entities(patched_registries) -> None:
         out = await reg.call_tool(
             "set_area_state",
             {"area": "kitchen", "domain": "light", "action": "turn_off"},
+            context=MEMBER_CTX,
         )
     assert out == "No exposed light in Kitchen."
     hass.services.async_call.assert_not_called()
@@ -266,6 +294,7 @@ async def test_set_area_state_alias_match(patched_registries) -> None:
     out = await reg.call_tool(
         "set_area_state",
         {"area": "küche", "domain": "light", "action": "turn_on"},
+        context=MEMBER_CTX,
     )
     assert "in Kitchen" in out
     hass.services.async_call.assert_awaited_once()
@@ -284,6 +313,7 @@ async def test_set_area_state_device_inherits_area(patched_registries) -> None:
     out = await reg.call_tool(
         "set_area_state",
         {"area": "kitchen", "domain": "light", "action": "turn_on"},
+        context=MEMBER_CTX,
     )
     assert "1 light(s) in Kitchen" in out
     args, _kw = hass.services.async_call.call_args
@@ -306,6 +336,7 @@ async def test_set_area_state_service_exception_caught(patched_registries) -> No
     out = await reg.call_tool(
         "set_area_state",
         {"area": "kitchen", "domain": "light", "action": "turn_on"},
+        context=MEMBER_CTX,
     )
     assert out.startswith("[set_area_state failed:")
     assert "boom" in out
@@ -328,6 +359,7 @@ async def test_set_area_state_sweep_all_keyword(patched_registries) -> None:
         "set_area_state",
         {"area": "all", "domain": "light", "action": "turn_off"},
         user_message="turn off all lights",
+        context=MEMBER_CTX,
     )
     assert "turn_off 2 light(s) in all areas" in out
     args, kwargs = hass.services.async_call.call_args
@@ -357,6 +389,7 @@ async def test_set_area_state_sweep_area_omitted_refused_without_all(
         "set_area_state",
         {"domain": "light", "action": "turn_on"},
         user_message="turn on the lights",
+        context=MEMBER_CTX,
     )
     assert out.startswith("[set_area_state whole-home sweep refused")
     hass.services.async_call.assert_not_called()
@@ -380,6 +413,7 @@ async def test_set_area_state_sweep_area_omitted_with_all_phrase(
         "set_area_state",
         {"domain": "light", "action": "turn_off"},
         user_message="turn everything off",
+        context=MEMBER_CTX,
     )
     assert "turn_off 2 light(s) in all areas" in out
 
@@ -397,6 +431,7 @@ async def test_set_area_state_sweep_german_alias(patched_registries) -> None:
         "set_area_state",
         {"area": "alle", "domain": "light", "action": "turn_off"},
         user_message="alle Lichter ausschalten",
+        context=MEMBER_CTX,
     )
     assert "turn_off 1 light(s) in all areas" in out
 
@@ -417,6 +452,7 @@ async def test_device_noun_recovery_with_hass_tools(patched_registries) -> None:
         {"area": "all", "domain": "switch", "action": "turn_off"},
         user_message="turn off the air purifier",
         available_tools={"set_area_state", "search_entities", "HassTurnOn", "HassTurnOff"},
+        context=MEMBER_CTX,
     )
     assert "refused" in out
     assert "HassTurnOn" in out
@@ -436,6 +472,7 @@ async def test_device_noun_recovery_without_hass_tools(patched_registries) -> No
         {"area": "all", "domain": "switch", "action": "turn_off"},
         user_message="turn off the air purifier",
         available_tools={"set_area_state", "search_entities"},
+        context=MEMBER_CTX,
     )
     assert "refused" in out
     assert "NOT available" in out
@@ -456,6 +493,7 @@ async def test_device_noun_recovery_unknown_tools_keeps_old_behaviour(
         "set_area_state",
         {"area": "all", "domain": "switch", "action": "turn_off"},
         user_message="turn off the air purifier",
+        context=MEMBER_CTX,
     )
     assert "refused" in out
     assert "HassTurnOn" in out
@@ -503,7 +541,7 @@ async def test_media_status_reports_playing_track(patched_registries) -> None:
     hass.states.get.side_effect = states.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "status"})
+    out = await reg.call_tool("media_command", {"command": "status"}, context=MEMBER_CTX)
     assert "Orinoco Flow" in out
     assert "Enya" in out
     assert "Wohnzimmer" in out
@@ -524,7 +562,7 @@ async def test_media_status_nothing_playing(patched_registries) -> None:
     }.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "status"})
+    out = await reg.call_tool("media_command", {"command": "status"}, context=MEMBER_CTX)
     assert out == "Nothing is playing right now."
     hass.services.async_call.assert_not_called()
 
@@ -542,7 +580,7 @@ async def test_media_status_paused_reported_separately(patched_registries) -> No
     }.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "status"})
+    out = await reg.call_tool("media_command", {"command": "status"}, context=MEMBER_CTX)
     assert out.startswith("Paused:")
     assert "Hotel California" in out
     assert "Now playing" not in out
@@ -568,7 +606,7 @@ async def test_media_status_area_filter(patched_registries) -> None:
     }.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "status", "area": "kitchen"})
+    out = await reg.call_tool("media_command", {"command": "status", "area": "kitchen"}, context=MEMBER_CTX)
     assert "Kitchen Song" in out
     assert "Living Room Song" not in out
 
@@ -580,7 +618,7 @@ async def test_media_status_unknown_area(patched_registries) -> None:
     patched_registries(hass, ar_r, er_r, dr_r)
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "status", "area": "garden"})
+    out = await reg.call_tool("media_command", {"command": "status", "area": "garden"}, context=MEMBER_CTX)
     assert out.startswith("Unknown area 'garden'")
 
 
@@ -591,7 +629,7 @@ async def test_media_command_unknown_lists_status(patched_registries) -> None:
     patched_registries(hass, ar_r, er_r, dr_r)
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "nonsense"})
+    out = await reg.call_tool("media_command", {"command": "nonsense"}, context=MEMBER_CTX)
     assert out.startswith("Unknown media command")
     assert "status" in out
 
@@ -674,7 +712,7 @@ async def test_media_command_volume_set_with_level(patched_registries) -> None:
     }.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "volume_set", "level": 40})
+    out = await reg.call_tool("media_command", {"command": "volume_set", "level": 40}, context=MEMBER_CTX)
     assert out.startswith("OK — volume_set")
     args, kwargs = hass.services.async_call.await_args
     assert args[1] == "volume_set"
@@ -691,7 +729,7 @@ async def test_media_command_volume_set_missing_level(patched_registries) -> Non
     }.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "volume_set"})
+    out = await reg.call_tool("media_command", {"command": "volume_set"}, context=MEMBER_CTX)
     assert out.startswith("[volume_set needs level")
     hass.services.async_call.assert_not_called()
 
@@ -707,7 +745,7 @@ async def test_media_command_mute_targets_on_players(patched_registries) -> None
     }.get
     reg = HALocalToolRegistry(hass)
 
-    out = await reg.call_tool("media_command", {"command": "mute"})
+    out = await reg.call_tool("media_command", {"command": "mute"}, context=MEMBER_CTX)
     assert out.startswith("OK — mute")
     args, kwargs = hass.services.async_call.await_args
     assert args[1] == "volume_mute"
@@ -844,6 +882,7 @@ async def test_omitted_area_with_all_phrase_beats_caller_area(
         {"domain": "light", "action": "turn_off"},
         user_message="Switch all lights off.",
         device_id="dev_sat",
+        context=MEMBER_CTX,
     )
     assert "turn_off 2 light(s) in all areas" in out
     _, kwargs = hass.services.async_call.call_args
@@ -872,6 +911,7 @@ async def test_omitted_area_uses_room_named_in_message(patched_registries) -> No
         {"domain": "light", "action": "turn_off"},
         user_message="turn the kitchen lights off",
         device_id="dev_sat",
+        context=MEMBER_CTX,
     )
     assert "turn_off 1 light(s) in Kitchen" in out
     _, kwargs = hass.services.async_call.call_args
@@ -900,6 +940,7 @@ async def test_omitted_area_without_all_still_defaults_to_caller(
         {"domain": "light", "action": "turn_off"},
         user_message="lights off",
         device_id="dev_sat",
+        context=MEMBER_CTX,
     )
     assert "turn_off 1 light(s) in Bedroom" in out
     _, kwargs = hass.services.async_call.call_args
@@ -1056,3 +1097,129 @@ def test_not_a_generic_lights_command(text) -> None:
 
     assert not is_generic_lights_command(text)
 
+
+
+# ── who may act: the original user's control permission, per target ──────────
+
+
+def _kitchen_lights():
+    areas = [_area("a_kit", "Kitchen")]
+    entities = [
+        _entity("light.ceiling", area_id="a_kit"),
+        _entity("light.counter", area_id="a_kit"),
+    ]
+    return _make_hass(areas=areas, entities=entities)
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("set_area_state", {"area": "kitchen", "domain": "light", "action": "turn_off"}),
+        ("set_brightness", {"command": "set", "level": 40, "area": "kitchen"}),
+    ],
+)
+@pytest.mark.parametrize(
+    "who",
+    [
+        pytest.param(make_user(READ_ONLY_ID, controllable=set()), id="read-only"),
+        pytest.param(make_user(MEMBER_ID, controllable={"light.ceiling"}), id="one-target-missing"),
+        pytest.param(make_user(INACTIVE_ID, active=False), id="inactive"),
+    ],
+)
+async def test_a_user_without_control_of_every_target_changes_nothing(
+    patched_registries, tool, arguments, who
+) -> None:
+    hass, ar_r, er_r, dr_r = _kitchen_lights()
+    patched_registries(hass, ar_r, er_r, dr_r)
+    install_auth(hass, who)
+    hass.states.get.side_effect = lambda eid: SimpleNamespace(
+        state="on", attributes={"brightness": 200}
+    )
+    # patched_registries patches the entities module; lights has its own refs.
+    with patch("custom_components.ai_plugin.tools.ha_local.lights.ar.async_get", return_value=ar_r), \
+         patch("custom_components.ai_plugin.tools.ha_local.lights.er.async_get", return_value=er_r), \
+         patch("custom_components.ai_plugin.tools.ha_local.lights.dr.async_get", return_value=dr_r):
+        out = await HALocalToolRegistry(hass).call_tool(
+            tool, arguments, context=Context(user_id=who.id)
+        )
+    assert out == DENIED
+    hass.services.async_call.assert_not_awaited()
+
+
+@pytest.mark.parametrize("context", [None, Context(), Context(user_id="user-unknown")])
+async def test_an_unauthenticated_or_unknown_caller_changes_nothing(
+    patched_registries, context
+) -> None:
+    hass, ar_r, er_r, dr_r = _kitchen_lights()
+    patched_registries(hass, ar_r, er_r, dr_r)
+    install_auth(hass)
+    out = await HALocalToolRegistry(hass).call_tool(
+        "set_area_state",
+        {"area": "kitchen", "domain": "light", "action": "turn_off"},
+        context=context,
+    )
+    assert out == DENIED
+    hass.services.async_call.assert_not_awaited()
+
+
+async def test_the_member_is_checked_for_every_target_and_the_call_carries_them(
+    patched_registries,
+) -> None:
+    hass, ar_r, er_r, dr_r = _kitchen_lights()
+    patched_registries(hass, ar_r, er_r, dr_r)
+    member = make_user(MEMBER_ID)
+    install_auth(hass, member)
+    out = await HALocalToolRegistry(hass).call_tool(
+        "set_area_state",
+        {"area": "kitchen", "domain": "light", "action": "turn_off"},
+        context=MEMBER_CTX,
+    )
+    assert out.startswith("OK — turn_off 2 light(s) in Kitchen")
+    assert sorted(member.checked) == [
+        ("light.ceiling", "control"), ("light.counter", "control"),
+    ]
+    assert_acted_as(hass, MEMBER_ID)
+
+
+async def test_a_group_is_expanded_and_its_members_are_authorized(
+    patched_registries,
+) -> None:
+    areas = [_area("a_kit", "Kitchen")]
+    hass, ar_r, er_r, dr_r = _make_hass(
+        areas=areas, entities=[_entity("light.kitchen_group", area_id="a_kit")]
+    )
+    patched_registries(hass, ar_r, er_r, dr_r)
+    states = {
+        "light.kitchen_group": SimpleNamespace(
+            state="on", attributes={"entity_id": ["light.one", "light.two"]}
+        ),
+        "light.one": SimpleNamespace(state="on", attributes={}),
+        "light.two": SimpleNamespace(state="on", attributes={}),
+    }
+    hass.states.get.side_effect = states.get
+    install_auth(hass, make_user(MEMBER_ID, controllable={"light.kitchen_group", "light.one"}))
+    out = await HALocalToolRegistry(hass).call_tool(
+        "set_area_state",
+        {"area": "kitchen", "domain": "light", "action": "turn_off"},
+        context=MEMBER_CTX,
+    )
+    assert out == DENIED
+    hass.services.async_call.assert_not_awaited()
+
+
+async def test_media_command_denies_a_user_who_may_not_control_the_player(
+    patched_registries,
+) -> None:
+    hass, ar_r, er_r, dr_r = _make_hass(
+        areas=[], entities=[_entity("media_player.kitchen")]
+    )
+    patched_registries(hass, ar_r, er_r, dr_r)
+    hass.states.get.side_effect = {
+        "media_player.kitchen": _media_state("media_player.kitchen", "playing"),
+    }.get
+    install_auth(hass, make_user(READ_ONLY_ID, controllable=set()))
+    out = await HALocalToolRegistry(hass).call_tool(
+        "media_command", {"command": "mute"}, context=Context(user_id=READ_ONLY_ID)
+    )
+    assert out == DENIED
+    hass.services.async_call.assert_not_awaited()

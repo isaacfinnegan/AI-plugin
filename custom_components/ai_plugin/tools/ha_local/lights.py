@@ -18,6 +18,7 @@ from homeassistant.helpers import (
 )
 from homeassistant.util import color as color_util
 
+from ...authorization import DENIED, async_authorize_targets
 from .formatting import _s
 
 _LOGGER = logging.getLogger(__name__)
@@ -301,7 +302,7 @@ class LightToolsMixin:
         )
 
     async def _set_cover_position(
-        self, area: str | None, position: int, exposed_only: bool = True
+        self, area: str | None, position: int, exposed_only: bool = True, context=None
     ) -> str:
         """Window coverings of one area (or all) to a position; the fallback
         when Home Assistant's own intent matched nothing."""
@@ -327,11 +328,14 @@ class LightToolsMixin:
         label = target.name if target is not None else "all areas"
         if not ids:
             return f"No window covering in {label}."
+        ids = tuple(ids)
+        if not await async_authorize_targets(self._hass, context, ids, self._is_exposed):
+            return DENIED
         try:
             await self._hass.services.async_call(
                 "cover", "set_cover_position",
                 {"position": max(0, min(100, int(position)))},
-                target={"entity_id": sorted(ids)}, blocking=True,
+                target={"entity_id": list(sorted(ids))}, blocking=True, context=context,
             )
         except Exception as exc:  # noqa: BLE001
             return f"[set_cover_position failed: {exc}]"
@@ -345,6 +349,7 @@ class LightToolsMixin:
         exposed_only: bool = True,
         device_id: str | None = None,
         except_areas: list[str] | None = None,
+        context=None,
     ) -> str:
         """Turn devices in an area on/off/toggle via a single service call.
 
@@ -458,13 +463,17 @@ class LightToolsMixin:
             return f"No {scope}{domain} in {scope_label}."
 
         ids.sort()
+        ids = tuple(ids)
+        if not await async_authorize_targets(self._hass, context, ids, self._is_exposed):
+            return DENIED
         service = svc_map[action]
         try:
             await self._hass.services.async_call(
                 domain,
                 service,
-                target={"entity_id": ids},
+                target={"entity_id": list(ids)},
                 blocking=True,
+                context=context,
             )
         except Exception as exc:  # noqa: BLE001
             _LOGGER.exception("AI Plugin set_area_state failed")
@@ -491,6 +500,7 @@ class LightToolsMixin:
         device_id: str | None = None,
         allow_sweep: bool = False,
         color: str | None = None,
+        context=None,
     ) -> str:
         """Relative or absolute brightness, and colour, for lights in an area or one lamp.
 
@@ -628,6 +638,10 @@ class LightToolsMixin:
                 scope = "exposed " if exposed_only else ""
                 return f"No {scope}lights in {scope_label}."
 
+        ids = tuple(ids)
+        if not await async_authorize_targets(hass, context, ids, self._is_exposed):
+            return DENIED
+
         # Read current brightness, compute the target, group by value so
         # lights sharing a target take one service call.
         by_target: dict[tuple, list[str]] = {}
@@ -714,8 +728,9 @@ class LightToolsMixin:
                     "light",
                     "turn_on",
                     data,
-                    target={"entity_id": group},
+                    target={"entity_id": list(group)},
                     blocking=True,
+                    context=context,
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.exception("AI Plugin set_brightness failed")

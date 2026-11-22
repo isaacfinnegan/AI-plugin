@@ -14,19 +14,6 @@ from .lights import _ACTION_DOMAINS, _BRIGHTNESS_FLOOR_PCT, _BRIGHTNESS_STEP_PP
 from .timers import _TIMER_INTENTS
 
 
-# Offered on the two tools that read one entity or list a domain, which is all
-# the prompt's rules ask of it. The handlers still honour it if the model sends it.
-_EXPOSED_ONLY_PROP = {
-    "exposed_only": {
-        "type": "boolean",
-        "description": (
-            "Only include entities exposed to the conversation assistant. "
-            "Set to false to inspect hidden or diagnostic entities. Default true."
-        ),
-    },
-}
-
-
 # Tools of Home Assistant's own MCP server that a local tool here already does,
 # left out of what the model sees. Each one costs tokens on every prompt read,
 # and the local one handles more: media_command narrows to the caller's room,
@@ -98,7 +85,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                             "'any windows open', 'welche Lichter sind an'."
                         ),
                     },
-                    **_EXPOSED_ONLY_PROP,
                 },
                 "required": [],
             },
@@ -122,7 +108,6 @@ TOOL_SCHEMAS: list[dict[str, Any]] = [
                         "type": "string",
                         "description": "Entity id, friendly name, or alias.",
                     },
-                    **_EXPOSED_ONLY_PROP,
                 },
                 "required": ["name_or_id"],
             },

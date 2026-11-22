@@ -24,6 +24,7 @@ from homeassistant.helpers.device_registry import DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.util import dt as dt_util, ulid as ulid_util
 
+from .history import HistoryStore, error_code
 from .const import (
     CONF_FEEDBACK_LOOP_DEVICES,
     CONF_FOLLOW_UP_DELAY,
@@ -887,10 +888,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             self._continued_conversation_id(user_input.device_id, conversation_id),
             user_input.language,
         )
-        _LOGGER.info(
-            "AI Plugin: conv_id=%s user_id=%s input=%r",
-            history_id, user_id, user_input.text[:80],
-        )
+        _LOGGER.debug("AI Plugin: Assist turn received")
 
         # Self-echo filter: if this "user" turn is really the satellite's
         # own TTS fed back through a separate speaker, drop it — do NOT run
@@ -924,8 +922,8 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         )
         if is_echo:
             _LOGGER.info(
-                "AI Plugin: dropped self-echo turn on device %s: %r",
-                user_input.device_id, user_input.text[:80],
+                "AI Plugin: dropped self-echo turn on device %s",
+                user_input.device_id,
             )
         # Not behind the echo filter: music waking a satellite has nothing to
         # do with a reply being heard again, so turning that off must not bring
@@ -935,11 +933,20 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             and await self._is_music_false_wake(user_input, user_id)
         ):
             _LOGGER.info(
-                "AI Plugin: ignored a false wake from music on device %s: %r",
-                user_input.device_id, user_input.text[:80],
+                "AI Plugin: ignored a false wake from music on device %s",
+                user_input.device_id,
             )
             is_echo = True
         chain_len = self._count_chain_turn(user_input.device_id)
+
+        handle = None
+        if not is_echo:
+            try:
+                store = self.hass.data.get(DOMAIN, {}).get(self._entry.entry_id, {}).get("history")
+                if isinstance(store, HistoryStore):
+                    handle = store.begin_turn(history_id, user_input.text)
+            except Exception:  # history must never affect Assist
+                _LOGGER.debug("AI Plugin: history unavailable", exc_info=True)
 
         queue: asyncio.Queue[str | None] = asyncio.Queue()
         consumer: asyncio.Task | None = None
@@ -962,6 +969,8 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         def _on_delta(text: str) -> None:
             nonlocal consumer, final_streamed
             final_streamed = True
+            if handle is not None:
+                handle.add_partial(text)
             queue.put_nowait(text)
             if consumer is None:
                 consumer = asyncio.get_running_loop().create_task(_consume())
@@ -997,7 +1006,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 # 61 characters clears HA's current streaming-TTS threshold.
                 # Do not use async_add_delta_content_stream here: it would put
                 # this preamble in the model-visible chat history.
-                filler = "One moment while I check that. ".ljust(61)
+                filler = "Okay, one moment. ".ljust(61) + "\n\n"
                 delta_listener(chat_log, {
                     "role": "assistant",
                     "content": filler,
@@ -1007,6 +1016,9 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 # only in the per-device echo store avoids adding it to the
                 # ChatLog or the model's conversation history.
                 self._remember_reply(user_input.device_id, filler)
+                if handle is not None:
+                    handle.add_partial(filler)
+                    handle.event("filler")
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: LLM wait filler failed", exc_info=True)
 
@@ -1029,6 +1041,8 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
             # Skip the LLM entirely; nothing to say, nothing to record.
             reply = ""
         else:
+            token = handle.activate() if handle is not None else None
+            succeeded = False
             try:
                 reply = await self._orchestrator.async_process(
                     message=user_input.text,
@@ -1036,24 +1050,47 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                     language=user_input.language,
                     device_id=user_input.device_id,
                     user_id=user_id,
+                    context=user_input.context,
                     on_delta=_on_delta if stream_capable else None,
                     on_llm_start=_on_llm_start if wait_filler_enabled else None,
                 )
                 _stream_final_if_needed(reply)
+                succeeded = True
+            except asyncio.CancelledError:
+                if handle is not None:
+                    handle.cancel()
+                raise
             except OrchestratorError as exc:
-                _LOGGER.error("AI Plugin error processing message: %s", exc)
+                if handle is not None:
+                    handle.event("error", error=error_code(exc))
+                    handle.fail(error_code(exc))
+                _LOGGER.error("AI Plugin error processing message: %s", error_code(exc))
                 _lang = (user_input.language or "en").split("-")[0].lower()
                 reply = f"{L.template('err_process', _lang)} ({exc})"
                 _stream_final_if_needed(reply)
+            except Exception as exc:
+                if handle is not None:
+                    handle.event("error", error=error_code(exc))
+                    handle.fail(error_code(exc))
+                raise
             finally:
+                if handle is not None and token is not None:
+                    handle.deactivate(token)
                 if consumer is not None:
                     queue.put_nowait(None)
                     try:
                         await consumer
+                    except asyncio.CancelledError:
+                        if handle is not None:
+                            handle.cancel()
+                        raise
                     except Exception:  # noqa: BLE001
-                        _LOGGER.debug(
-                            "AI Plugin: delta consumer failed", exc_info=True
-                        )
+                        _LOGGER.debug("AI Plugin: delta consumer failed")
+                if handle is not None and handle.active:
+                    if succeeded:
+                        handle.complete(reply)
+                    else:
+                        handle.fail("exception")
 
             # Record this reply so the next turn can recognise it as echo.
             self._remember_reply(user_input.device_id, reply)
@@ -1104,8 +1141,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
         )
         if close_match is not None:
             _LOGGER.info(
-                "AI Plugin: close phrase '%s' detected in %r — ending conversation",
-                close_match, user_input.text[:80],
+                "AI Plugin: close phrase detected — ending conversation",
             )
             continue_conversation = False
         if is_echo and continue_conversation:

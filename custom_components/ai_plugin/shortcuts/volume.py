@@ -15,7 +15,7 @@ _LOGGER = logging.getLogger(__name__)
 VOLUME_STEP = 0.10
 
 
-async def async_step_volume(hass, entity_ids: list[str], command: str) -> None:
+async def async_step_volume(hass, entity_ids: list[str], command: str, *, context=None) -> None:
     """Step these speakers up or down. A player that reports no volume gets its
     own volume_up or volume_down."""
     sign = 1 if command == "volume_up" else -1
@@ -25,7 +25,7 @@ async def async_step_volume(hass, entity_ids: list[str], command: str) -> None:
         level = real_volume(hass, entity_id)
         if level is None:
             await hass.services.async_call(
-                "media_player", command, None, target={"entity_id": entity_id}, blocking=True,
+                "media_player", command, None, target={"entity_id": entity_id}, blocking=True, context=context,
             )
             continue
         await hass.services.async_call(
@@ -34,4 +34,5 @@ async def async_step_volume(hass, entity_ids: list[str], command: str) -> None:
             {"volume_level": round(min(1.0, max(0.0, level + sign * VOLUME_STEP)), 2)},
             target={"entity_id": entity_id},
             blocking=True,
+            context=context,
         )

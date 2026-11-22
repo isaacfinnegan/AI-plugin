@@ -50,6 +50,7 @@ from ..const import (
     ERROR_MODEL_REQUIRED,
     PROVIDER_OPENAI_COMPAT,
 )
+from ..ha_policy import DEFAULT, POLICY_KEY
 from ..exceptions import CannotConnect
 from ..providers.openai_compat import (
     async_fetch_models,
@@ -74,7 +75,7 @@ _LOGGER = logging.getLogger(__name__)
 class AIPluginConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the AI Plugin config flow (first-time setup)."""
 
-    VERSION = 1
+    VERSION = 2
 
     def __init__(self) -> None:
         # data: stored in config_entry.data (immutable — just the provider type)
@@ -360,7 +361,7 @@ class AIPluginConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
         return self.async_create_entry(
             title=f"AI Plugin ({model})",
             data={CONF_PROVIDER: self._data.get(CONF_PROVIDER, PROVIDER_OPENAI_COMPAT)},
-            options=self._options,
+            options={**self._options, POLICY_KEY: dict(DEFAULT)},
         )
 
     @staticmethod

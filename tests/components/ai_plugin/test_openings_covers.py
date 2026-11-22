@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from .shortcut_auth import MEMBER_CTX
 from .test_ha_local import _area, _entity, _make_hass, patched_registries  # noqa: F401
 
 from custom_components.ai_plugin.tools.ha_local import HALocalToolRegistry
@@ -88,6 +89,7 @@ async def test_all_blinds_leave_the_awning_alone(patched_registries) -> None:
     out = await reg.call_tool(
         "set_area_state", {"area": "all", "domain": "cover", "action": "turn_off"},
         user_message="Close all the blinds.",
+        context=MEMBER_CTX,
     )
     ids = hass.services.async_call.call_args.kwargs["target"]["entity_id"]
     assert ids == ["cover.jalousie", "cover.rollo_bed", "cover.rollo_studio"]
@@ -103,6 +105,7 @@ async def test_except_leaves_the_room_out_in_one_call(patched_registries, messag
     out = await reg.call_tool(
         "set_area_state", {"area": "all", "domain": "cover", "action": "turn_off"},
         user_message=message,
+        context=MEMBER_CTX,
     )
     ids = hass.services.async_call.call_args.kwargs["target"]["entity_id"]
     assert ids == ["cover.jalousie", "cover.rollo_studio"]
@@ -115,6 +118,7 @@ async def test_except_area_from_the_model_counts_too(patched_registries) -> None
         "set_area_state",
         {"area": "all", "domain": "cover", "action": "turn_off", "except_area": "Studio"},
         user_message="Close all the blinds but leave the studio.",
+        context=MEMBER_CTX,
     )
     ids = hass.services.async_call.call_args.kwargs["target"]["entity_id"]
     assert ids == ["cover.jalousie", "cover.rollo_bed"]
@@ -126,6 +130,7 @@ async def test_the_excluded_room_is_never_undone_afterwards(patched_registries) 
     out = await reg.call_tool(
         "set_area_state", {"area": "Bedroom", "domain": "cover", "action": "turn_on"},
         user_message="Close all blinds except in the bedroom.",
+        context=MEMBER_CTX,
     )
     assert out.startswith("[Not done: the user asked to leave Bedroom out.")
     hass.services.async_call.assert_not_awaited()
@@ -136,6 +141,7 @@ async def test_an_omitted_area_is_not_the_excluded_room(patched_registries) -> N
     await reg.call_tool(
         "set_area_state", {"domain": "cover", "action": "turn_off"},
         user_message="Close all blinds except in the bedroom.",
+        context=MEMBER_CTX,
     )
     ids = hass.services.async_call.call_args.kwargs["target"]["entity_id"]
     assert "cover.rollo_bed" not in ids and ids
@@ -143,12 +149,12 @@ async def test_an_omitted_area_is_not_the_excluded_room(patched_registries) -> N
 
 async def test_a_position_fallback_moves_window_coverings_of_the_room(patched_registries) -> None:
     hass, reg = _home(patched_registries)
-    out = await reg._set_cover_position("Wohnzimmer", 50)
+    out = await reg._set_cover_position("Wohnzimmer", 50, context=MEMBER_CTX)
     assert out.startswith("OK — 1 cover(s) in Living Room to 50%")
     args, kwargs = hass.services.async_call.call_args
     assert args[:3] == ("cover", "set_cover_position", {"position": 50})
     assert kwargs["target"] == {"entity_id": ["cover.jalousie"]}
-    assert (await reg._set_cover_position("Balkon", 20)) == "No window covering in Balcony."
+    assert (await reg._set_cover_position("Balkon", 20, context=MEMBER_CTX)) == "No window covering in Balcony."
 
 
 @pytest.mark.parametrize(("name", "classes", "widened"), [
@@ -168,29 +174,40 @@ def test_one_window_covering_class_stands_for_all(name, classes, widened) -> Non
         assert out == args
 
 
-async def test_when_home_assistant_matches_nothing_the_plugin_moves_them() -> None:
+@pytest.mark.parametrize(
+    "result",
+    [
+        "[Tool 'HassTurnOff' denied: unavailable under current policy]",
+        "[Tool 'HassTurnOff' timed out after 15s — tell the user the action may not have completed]",
+        "[Tool 'HassTurnOff' failed: no entities matched]",
+    ],
+)
+async def test_bracketed_error_never_triggers_a_local_cover_write(result) -> None:
+    """Denial, timeout and any other generic bracketed error: no local retry."""
     from .test_conversation import _baseline_orch
-    from custom_components.ai_plugin.orchestrator import core
 
     orch = _baseline_orch()
     orch._mcp = MagicMock()
     orch._mcp.is_home_assistant_tool = MagicMock(return_value=True)
-    orch._mcp.call_tool = AsyncMock(return_value="[Tool 'HassTurnOff' failed: no entities matched]")
+    orch._mcp.call_tool = AsyncMock(return_value=result)
     orch._ha_local = MagicMock()
     orch._ha_local.tool_names = set()
     orch._ha_local._set_area_state = AsyncMock(return_value="OK — turn_off 1 cover(s) in Studio")
+    orch._ha_local._set_cover_position = AsyncMock(return_value="OK")
     orch._hass = None
-    out = await orch._dispatch_tool("HassTurnOff", {"area": "Studio", "device_class": ["blind"]}, None)
-    sent = orch._mcp.call_tool.await_args.args[1]
+    for name, args in (
+        ("HassTurnOff", {"area": "Studio", "device_class": ["blind"]}),
+        ("HassSetPosition", {"area": "Studio", "device_class": ["blind"], "position": 0}),
+    ):
+        out = await orch._dispatch_tool(name, args, None, device_id="sat1")
+        assert out == result
+    # Home Assistant was asked once per call, with the widened window classes ...
+    assert orch._mcp.call_tool.await_count == 2
+    sent = orch._mcp.call_tool.await_args_list[0].args[1]
     assert set(sent["device_class"]) == WINDOW_COVERINGS
-    assert out == "OK — turn_off 1 cover(s) in Studio"
-    orch._ha_local._set_area_state.assert_awaited_once_with("Studio", "cover", "turn_off", device_id=None)
-    # No room and no satellite: never every cover in the home.
-    orch._ha_local._set_area_state.reset_mock()
-    out = await orch._dispatch_tool("HassTurnOff", {"device_class": ["blind"]}, None)
-    assert out.startswith("[Tool")
+    # ... and the plugin itself wrote nothing.
     orch._ha_local._set_area_state.assert_not_awaited()
-    assert core.WINDOW_COVERINGS == WINDOW_COVERINGS
+    orch._ha_local._set_cover_position.assert_not_awaited()
 
 
 async def test_doors_and_windows_in_one_call(patched_registries) -> None:

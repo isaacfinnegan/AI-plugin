@@ -111,7 +111,12 @@ async def test_jobs_survive_a_restart(track) -> None:
 )
 async def test_what_came_due_during_downtime(track, kind, late, kept) -> None:
     scheduler = _scheduler()
-    await scheduler.async_add(kind, NOW + timedelta(minutes=1), text="x", device_id=SAT)
+    if kind == KIND_COMMAND:
+        job = engine.Job(id="legacy", kind=kind, due=NOW + timedelta(minutes=1), text="x", device_id=SAT)
+        scheduler._jobs.append(job)
+        await scheduler._async_save()
+    else:
+        await scheduler.async_add(kind, NOW + timedelta(minutes=1), text="x", device_id=SAT)
     now = NOW + timedelta(minutes=1) + late
     fresh = await _restarted(scheduler, now)
     if not kept:
@@ -330,35 +335,16 @@ async def test_an_alarm_that_cannot_play_tries_the_phone(track, announce) -> Non
 # ── commands ─────────────────────────────────────────────────────────────────
 
 
-async def test_a_command_runs_and_a_visible_change_stays_silent(track, announce) -> None:
+@pytest.mark.parametrize("reply", ["", "There is no such device.", RuntimeError("boom")])
+async def test_legacy_command_never_runs(track, announce, reply) -> None:
     scheduler = _scheduler()
-    runner = AsyncMock(return_value="")
+    runner = AsyncMock(side_effect=reply) if isinstance(reply, Exception) else AsyncMock(return_value=reply)
     scheduler.set_command_runner(runner)
-    await scheduler.async_add(KIND_COMMAND, NOW, text="turn off the lights", device_id=SAT)
+    scheduler._jobs.append(engine.Job(id="old", kind=KIND_COMMAND, due=NOW, text="dim", user_id="admin"))
     await scheduler._async_on_timer()
     await _settle(scheduler)
-    assert runner.await_args.args[0].text == "turn off the lights"
+    runner.assert_not_awaited()
     announce.assert_not_awaited()
-
-
-async def test_a_command_with_words_says_them(track, announce) -> None:
-    scheduler = _scheduler()
-    scheduler.set_command_runner(AsyncMock(return_value="There is no such device."))
-    await scheduler.async_add(KIND_COMMAND, NOW, text="x", device_id=SAT, language="en-US")
-    await scheduler._async_on_timer()
-    await _settle(scheduler)
-    announce.assert_awaited_once_with(
-        scheduler._hass, SAT, "scheduled_say", "en", label="There is no such device."
-    )
-
-
-async def test_a_failing_command_says_so(track, announce) -> None:
-    scheduler = _scheduler()
-    scheduler.set_command_runner(AsyncMock(side_effect=RuntimeError("boom")))
-    await scheduler.async_add(KIND_COMMAND, NOW, text="dim the lights", device_id=SAT)
-    await scheduler._async_on_timer()
-    await _settle(scheduler)
-    assert announce.await_args.kwargs["label"] == "I couldn't carry out: dim the lights."
 
 
 # ── tools ────────────────────────────────────────────────────────────────────
@@ -535,8 +521,8 @@ async def test_a_reminder_for_the_speaker_by_name_is_an_ordinary_one(track) -> N
 async def test_the_spoken_duration_beats_the_models_arithmetic(track) -> None:
     scheduler = _scheduler()
     await _call(
-        scheduler, "schedule_action", {"command": "turn off the lights", "in_minutes": 2},
-        message="Turn off the lights in 2 hours.",
+        scheduler, "set_reminder", {"text": "check the lights", "in_minutes": 2},
+        message="Remind me to check the lights in 2 hours.",
     )
     assert scheduler.jobs()[0].due == NOW + timedelta(hours=2)
 
@@ -570,9 +556,8 @@ async def test_list_scheduled(track) -> None:
     await _call(scheduler, "set_reminder", {"text": "trash", "at": "18:00"})
     await _call(scheduler, "schedule_action", {"command": "dim the lights", "in_minutes": 30})
     assert (await _call(scheduler, "list_scheduled", {})).splitlines() == [
-        "1. scheduled action today at 10:30: dim the lights",
-        "2. reminder today at 18:00: trash",
-        "3. alarm tomorrow (Monday) at 07:00, repeats daily",
+        "1. reminder today at 18:00: trash",
+        "2. alarm tomorrow (Monday) at 07:00, repeats daily",
     ]
 
 
@@ -769,10 +754,9 @@ async def test_scheduling_counts_as_acting_and_is_spoken(track) -> None:
         ChatResponse(content="Lights off in 30 minutes.", tool_calls=[]),
     )
     reply = await orch.async_process("Turn off the lights in 30 minutes.", "c1", "en")
-    assert reply == "Lights off in 30 minutes."
+    assert "couldn't schedule" in reply
     assert orch._provider.async_chat.await_count == 2
-    [job] = scheduler.jobs()
-    assert job.kind == KIND_COMMAND and job.text == "turn off the lights"
+    assert scheduler.jobs() == []
 
 
 async def test_a_later_command_skips_the_shortcuts_that_act_at_once(track) -> None:
@@ -808,7 +792,7 @@ async def test_the_retry_for_a_later_command_can_only_schedule(track) -> None:
         ChatResponse(content="TV off in 30 minutes.", tool_calls=[]),
     )
     reply = await orch.async_process("Turn off the TV in 30 minutes.", "c3", "en")
-    assert reply == "TV off in 30 minutes."
+    assert "couldn't schedule" in reply
     retry = orch._provider.async_chat.await_args_list[1]
     offered = {t["function"]["name"] for t in retry.args[1]}
     assert "schedule_action" in offered and "HassTurnOff" not in offered
@@ -990,10 +974,8 @@ async def test_a_change_claim_with_nothing_changed_is_replaced(track) -> None:
 
 
 async def test_an_updated_claim_drops_the_old_reminder_end_to_end(track) -> None:
-    sched = _scheduler()
+    orch, sched = _wired("set_reminder", "I've updated the reminder to 15:30.")
     old = await _reminder(sched, "Dentist", 5, None)
-    orch, _ = _wired("set_reminder", "I've updated the reminder to 15:30.")
-    orch._scheduler = sched
 
     async def add_job(*_args, **_kwargs):
         await sched.async_add(
@@ -1001,7 +983,7 @@ async def test_an_updated_claim_drops_the_old_reminder_end_to_end(track) -> None
         )
         return "Reminder set."
 
-    with patch.object(core, "async_call_scheduler_tool", add_job):
+    with patch("custom_components.ai_plugin.orchestrator.core.async_call_scheduler_tool", add_job):
         reply = await orch.async_process("It's at half past four.", "c-moved", "en")
     assert reply == "I've updated the reminder to 15:30."
     assert [j.text for j in sched.jobs()] == ["Dentist"]

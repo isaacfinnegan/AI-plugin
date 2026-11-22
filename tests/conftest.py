@@ -319,8 +319,19 @@ _tts_mod = _make_module(
     STREAMS=_tts_streams,
 )
 
+_websocket_mod = _make_module(
+    "homeassistant.components.websocket_api",
+    websocket_command=lambda schema: lambda func: func,
+    require_admin=lambda func: func,
+    async_register_command=lambda hass, command: None,
+    ERR_UNAUTHORIZED="unauthorized",
+    ERR_INVALID_FORMAT="invalid_format",
+    ERR_NOT_FOUND="not_found",
+)
+
 _make_module(
     "homeassistant.components",
+    websocket_api=_websocket_mod,
     tts=_tts_mod,
     conversation=_conv_mod,
     ai_task=_ai_task_mod,
@@ -412,9 +423,17 @@ _aiohttp_client_mod = _make_module(
 
 # ── homeassistant.helpers ─────────────────────────────────────────────────────
 
+_issue_reg_mod = _make_module(
+    "homeassistant.helpers.issue_registry",
+    IssueSeverity=types.SimpleNamespace(WARNING="warning"),
+    async_create_issue=MagicMock(),
+    async_delete_issue=MagicMock(),
+)
+
 _helpers = _make_module(
     "homeassistant.helpers",
     intent=_intent_mod,
+    issue_registry=_issue_reg_mod,
     area_registry=_area_reg_mod,
     entity_registry=_ent_reg_mod,
     device_registry=_dev_reg_mod,

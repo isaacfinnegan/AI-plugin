@@ -11,8 +11,13 @@ import pytest
 
 from .test_conversation import _baseline_orch  # noqa: F401  # isort: skip (stubs HA first)
 
+from custom_components.ai_plugin.authorization import DENIED
 from custom_components.ai_plugin.shortcuts import registry
 from custom_components.ai_plugin.tools.calendar_events import async_add_event
+
+from homeassistant.core import Context
+
+from .shortcut_auth import MEMBER_CTX, MEMBER_ID, install_auth
 
 TZ = ZoneInfo("Europe/Berlin")
 NOW = datetime(2026, 11, 1, 10, 0, tzinfo=TZ)
@@ -25,7 +30,29 @@ def _calendar(entity_id, name, features=7):
     )
 
 
-def _hass(*calendars):
+def _user(user_id=MEMBER_ID, *, read=None, control=None, active=True):
+    """A Home Assistant user with per-entity read/control permission.
+
+    ``None`` means every entity; a collection names the only entities allowed.
+    ``checked`` records each (entity_id, permission) asked, so a test can prove
+    which permission guarded which calendar.
+    """
+    checked: list[tuple[str, str]] = []
+
+    def check_entity(entity_id: str, key: str) -> bool:
+        checked.append((entity_id, key))
+        allowed = {"read": read, "control": control}.get(key, ())
+        return allowed is None or entity_id in allowed
+
+    return SimpleNamespace(
+        id=user_id,
+        is_active=active,
+        permissions=SimpleNamespace(check_entity=check_entity),
+        checked=checked,
+    )
+
+
+def _hass(*calendars, user=None):
     hass = MagicMock()
     hass.states.async_all = MagicMock(return_value=list(calendars))
     entities = {
@@ -33,11 +60,11 @@ def _hass(*calendars):
     }
     hass.data = {"calendar": SimpleNamespace(get_entity=entities.get)}
     hass.entities = entities
-    return hass
+    return install_auth(hass, user or _user())
 
 
-def _home():
-    return _hass(_calendar("calendar.home", "Home"))
+def _home(user=None):
+    return _hass(_calendar("calendar.home", "Home"), user=user)
 
 
 def _created(hass, entity_id="calendar.home") -> dict:
@@ -46,13 +73,16 @@ def _created(hass, entity_id="calendar.home") -> dict:
 
 @pytest.fixture
 def exposed():
-    with patch.object(registry, "is_exposed", return_value=True) as mock:
+    """Home Assistant's own exposure check says every entity is exposed to the
+    conversation assistant; ``is_exposed`` and the calendar authorization both
+    go through it."""
+    with patch.object(registry, "async_should_expose", return_value=True) as mock:
         yield mock
 
 
 async def test_a_timed_event(exposed) -> None:
     hass = _home()
-    result = await async_add_event(hass, {"summary": "Dentist", "day": "friday", "at": "10:00"}, NOW)
+    result = await async_add_event(hass, {"summary": "Dentist", "day": "friday", "at": "10:00"}, NOW, context=MEMBER_CTX)
     assert result == "Added to Home: Dentist, Friday 2026-11-06 at 10:00."
     assert _created(hass) == {
         "summary": "Dentist",
@@ -64,14 +94,15 @@ async def test_a_timed_event(exposed) -> None:
 async def test_duration(exposed) -> None:
     hass = _home()
     await async_add_event(
-        hass, {"summary": "x", "day": "tomorrow", "at": "9:00", "duration_minutes": 30}, NOW
+        hass, {"summary": "x", "day": "tomorrow", "at": "9:00", "duration_minutes": 30}, NOW,
+        context=MEMBER_CTX,
     )
     assert _created(hass)["dtend"] == datetime(2026, 11, 2, 9, 30, tzinfo=TZ)
 
 
 async def test_no_time_means_all_day(exposed) -> None:
     hass = _home()
-    result = await async_add_event(hass, {"summary": "Trip", "day": "2026-12-24"}, NOW)
+    result = await async_add_event(hass, {"summary": "Trip", "day": "2026-12-24"}, NOW, context=MEMBER_CTX)
     assert "all day" in result and "every" not in result
     assert _created(hass) == {
         "summary": "Trip", "dtstart": date(2026, 12, 24), "dtend": date(2026, 12, 25),
@@ -97,7 +128,7 @@ async def test_a_birthday_repeats_every_year(exposed, summary, message, language
     hass = _home()
     result = await async_add_event(
         hass, {"summary": summary, "day": "2026-10-01"}, NOW,
-        user_message=message, language=language,
+        user_message=message, language=language, context=MEMBER_CTX,
     )
     assert result.endswith(", every year.")
     event = _created(hass)
@@ -120,7 +151,7 @@ async def test_a_birthday_party_happens_once(exposed, summary, message, language
     hass = _home()
     await async_add_event(
         hass, {"summary": summary, "day": "friday", "at": "15:00"}, NOW,
-        user_message=message, language=language,
+        user_message=message, language=language, context=MEMBER_CTX,
     )
     assert "rrule" not in _created(hass)
 
@@ -133,7 +164,8 @@ async def test_a_birthday_party_happens_once(exposed, summary, message, language
 async def test_a_repeat_the_user_asked_for(exposed, repeat, rrule, words) -> None:
     hass = _home()
     result = await async_add_event(
-        hass, {"summary": "Gym", "day": "monday", "at": "7:00", "repeat": repeat}, NOW
+        hass, {"summary": "Gym", "day": "monday", "at": "7:00", "repeat": repeat}, NOW,
+        context=MEMBER_CTX,
     )
     assert _created(hass)["rrule"] == rrule
     assert result.endswith(f", {words}.")
@@ -141,14 +173,14 @@ async def test_a_repeat_the_user_asked_for(exposed, repeat, rrule, words) -> Non
 
 async def test_saying_no_repeat_beats_the_birthday_default(exposed) -> None:
     hass = _home()
-    await async_add_event(hass, {"summary": "Anna's birthday", "day": "friday", "repeat": "none"}, NOW)
+    await async_add_event(hass, {"summary": "Anna's birthday", "day": "friday", "repeat": "none"}, NOW, context=MEMBER_CTX)
     assert "rrule" not in _created(hass)
 
 
 async def test_a_one_off_date_gone_by_is_refused(exposed) -> None:
     """Live: "added" for an entry nobody would ever see again."""
     hass = _home()
-    result = await async_add_event(hass, {"summary": "Dentist", "day": "2026-10-01"}, NOW)
+    result = await async_add_event(hass, {"summary": "Dentist", "day": "2026-10-01"}, NOW, context=MEMBER_CTX)
     assert result.startswith("[Not added") and "already passed" in result
     hass.entities["calendar.home"].async_create_event.assert_not_awaited()
 
@@ -157,8 +189,8 @@ async def test_read_only_and_unexposed_calendars_are_not_offered(exposed) -> Non
     """The holiday calendar takes no events, and what was not shared with the
     assistant stays out of reach."""
     hass = _hass(_calendar("calendar.holidays", "Holidays", features=0), _calendar("calendar.private", "Private"))
-    exposed.side_effect = lambda _hass, eid: eid != "calendar.private"
-    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW)
+    exposed.side_effect = lambda _hass, _assistant, eid: eid != "calendar.private"
+    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX)
     assert result.startswith("[Not added") and "exposed to Assist" in result
     for entity in hass.entities.values():
         entity.async_create_event.assert_not_awaited()
@@ -167,9 +199,9 @@ async def test_read_only_and_unexposed_calendars_are_not_offered(exposed) -> Non
 async def test_several_calendars_ask_which(exposed) -> None:
     hass = _hass(_calendar("calendar.home", "Home"), _calendar("calendar.work", "Work"))
     args = {"summary": "x", "day": "tomorrow", "at": "9:00"}
-    assert await async_add_event(hass, args, NOW) == "[Not added: ask which calendar: Home, Work.]"
+    assert await async_add_event(hass, args, NOW, context=MEMBER_CTX) == "[Not added: ask which calendar: Home, Work.]"
     hass.entities["calendar.home"].async_create_event.assert_not_awaited()
-    await async_add_event(hass, {**args, "calendar": "work"}, NOW)
+    await async_add_event(hass, {**args, "calendar": "work"}, NOW, context=MEMBER_CTX)
     hass.entities["calendar.work"].async_create_event.assert_awaited_once()
 
 
@@ -184,7 +216,7 @@ async def test_several_calendars_ask_which(exposed) -> None:
 )
 async def test_what_it_cannot_read_goes_back_to_the_model(exposed, args, message) -> None:
     hass = _home()
-    result = await async_add_event(hass, args, NOW)
+    result = await async_add_event(hass, args, NOW, context=MEMBER_CTX)
     assert result.startswith("[Not added") and message in result
     hass.entities["calendar.home"].async_create_event.assert_not_awaited()
 
@@ -192,7 +224,7 @@ async def test_what_it_cannot_read_goes_back_to_the_model(exposed, args, message
 async def test_a_failing_calendar_says_so(exposed) -> None:
     hass = _home()
     hass.entities["calendar.home"].async_create_event.side_effect = RuntimeError("read only")
-    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW)
+    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX)
     assert result == "[Not added to Home: read only]"
 
 
@@ -200,5 +232,85 @@ async def test_a_calendar_gone_from_home_assistant_says_so(exposed) -> None:
     hass = _home()
     hass.entities.clear()
     hass.data["calendar"] = SimpleNamespace(get_entity=lambda _: None)
-    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW)
+    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX)
     assert result == "[Not added: Home is not available right now.]"
+
+
+# ── who may add: the original user's control permission and exposure ──────────
+
+
+async def test_the_calendar_is_checked_for_control_of_that_entity(exposed) -> None:
+    user = _user()
+    hass = _home(user)
+    result = await async_add_event(hass, {"summary": "Dentist", "day": "friday"}, NOW, context=MEMBER_CTX)
+    assert result.startswith("Added to Home")
+    assert user.checked == [("calendar.home", "control")]
+    hass.auth.async_get_user.assert_awaited_once_with(MEMBER_ID)
+
+
+async def test_a_user_without_control_of_the_calendar_adds_nothing(exposed) -> None:
+    """Read access is not enough to write."""
+    hass = _home(_user(read=None, control=set()))
+    result = await async_add_event(
+        hass, {"summary": "Dentist", "day": "friday", "at": "10:00"}, NOW, context=MEMBER_CTX
+    )
+    assert result == DENIED
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+
+
+async def test_control_is_checked_for_the_calendar_picked_not_for_every_calendar(exposed) -> None:
+    """Allowed on Work only: naming Work adds, naming Home is denied."""
+    user = _user(control={"calendar.work"})
+    hass = _hass(_calendar("calendar.home", "Home"), _calendar("calendar.work", "Work"), user=user)
+    args = {"summary": "x", "day": "tomorrow", "at": "9:00"}
+    assert await async_add_event(hass, {**args, "calendar": "home"}, NOW, context=MEMBER_CTX) == DENIED
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+    result = await async_add_event(hass, {**args, "calendar": "work"}, NOW, context=MEMBER_CTX)
+    assert result.startswith("Added to Work")
+    hass.entities["calendar.work"].async_create_event.assert_awaited_once()
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+
+
+async def test_a_calendar_exposed_to_assist_still_needs_the_users_permission(exposed) -> None:
+    """Exposure and permission are separate gates; both must open."""
+    hass = _home(_user(control=set()))
+    assert await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX) == DENIED
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+
+
+async def test_a_calendar_the_user_may_control_but_assist_may_not_see_is_not_used(exposed) -> None:
+    hass = _home()
+    exposed.side_effect = lambda *_: False
+    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX)
+    assert "exposed to Assist" in result
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "context",
+    [None, Context(), Context(user_id="user-unknown")],
+    ids=["no-context", "no-user", "unknown-user"],
+)
+async def test_without_an_authenticated_known_user_nothing_is_added(exposed, context) -> None:
+    hass = _home()
+    result = await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=context)
+    assert result == DENIED
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+
+
+async def test_an_inactive_user_adds_nothing(exposed) -> None:
+    hass = _home(_user(active=False))
+    assert await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX) == DENIED
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()
+
+
+async def test_a_failing_permission_check_denies_instead_of_adding(exposed) -> None:
+    user = _user()
+
+    def broken(*_args):
+        raise RuntimeError("policy unavailable")
+
+    user.permissions.check_entity = broken
+    hass = _home(user)
+    assert await async_add_event(hass, {"summary": "x", "day": "today"}, NOW, context=MEMBER_CTX) == DENIED
+    hass.entities["calendar.home"].async_create_event.assert_not_awaited()

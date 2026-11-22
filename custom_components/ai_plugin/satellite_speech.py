@@ -230,7 +230,7 @@ async def _wait_for_call_or_playback(hass, task: asyncio.Future, speaker: str | 
 
 
 async def async_announce(
-    hass, device_id: str, template_key: str, lang: str, **fmt: object
+    hass, device_id: str, template_key: str, lang: str, *, context=None, **fmt: object
 ) -> str | None:
     """Speak the i18n template ``template_key`` on the device's satellite
     without waiting for it to play; returns the sentence, or None when
@@ -265,7 +265,7 @@ async def async_announce(
 
                 data["media_id"] = f"{get_url(hass)}{url}" if url.startswith("/") else url
             call = ("assist_satellite", "announce", data)
-        await hass.services.async_call(*call, blocking=False)
+        await hass.services.async_call(*call, blocking=False, context=context)
         return text
     except Exception:  # noqa: BLE001
         _LOGGER.exception("AI Plugin: announcement on %s failed", device_id)

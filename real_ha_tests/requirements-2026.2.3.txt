@@ -1,0 +1,8 @@
+# Core and conversation requirements for HA 2026.2.3 on Python 3.13.
+homeassistant==2026.2.3
+hassil==3.5.0
+home-assistant-intents==2026.1.28
+# ai_task imports camera; the harness disables HA runtime dependency installs.
+PyTurboJPEG==1.8.0
+mcp==1.26.0
+-r ../requirements_test.txt

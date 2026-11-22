@@ -1,5 +1,10 @@
 # Changelog
 
+
+## Unreleased
+
+- Add an administrator-only, bounded in-memory Assist history panel.
+
 All notable changes to AI Plugin are documented in this file.
 
 Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
@@ -278,7 +283,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - **Smaller tool list.** Eleven Home Assistant tools that a plugin tool already
   covers are no longer offered: pause, resume, next, previous, volume, relative
   volume, mute, unmute, `HassLightSet`, `HassCancelAllTimers` and `GetDateTime`.
-  `exposed_only` stays only on `list_entities` and `get_entity`. On the install
+  Entity discovery is limited to exposed entities. On the install
   this was measured on, the full request went from 12,632 to 11,248 tokens of a
   16,384 context, leaving about 37% more room for history and the reply, and an
   uncached read from 8.8 s to 8.0 s. Cached turns are as fast as before.

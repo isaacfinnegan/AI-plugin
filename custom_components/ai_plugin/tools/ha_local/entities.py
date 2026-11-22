@@ -156,7 +156,7 @@ class EntityToolsMixin:
             header += f" state={state}"
         return _cap(lines, header=header + ":\n")
 
-    async def _get_entity(self, name_or_id: str, exposed_only: bool = True) -> str:
+    async def _get_entity(self, name_or_id: str, exposed_only: bool = True, context=None) -> str:
         if not name_or_id:
             return "get_entity: empty name_or_id."
         hass = self._hass
@@ -213,16 +213,15 @@ class EntityToolsMixin:
             if shadowed_id is not None:
                 return (
                     f"Entity {shadowed_id!r} exists but is not exposed to the "
-                    "conversation assistant. Use exposed_only: false if you "
-                    "need to inspect it."
+                    "conversation assistant and cannot be inspected."
                 )
             return f"No entity matches {name_or_id!r}. Try search_entities."
 
         entity_id = entry.entity_id
         if exposed_only and not self._is_exposed(entity_id):
             return (
-                f"Entity {entity_id!r} exists but is not exposed to the conversation assistant. "
-                f"Use exposed_only: false if you need to inspect it."
+                f"Entity {entity_id!r} is not exposed to the conversation assistant "
+                "and cannot be inspected."
             )
 
         state = hass.states.get(entity_id)
@@ -259,22 +258,27 @@ class EntityToolsMixin:
             lines.append("attributes:")
             lines.extend(attrs)
         if entity_id.startswith("weather."):
-            forecast_block = await self._fetch_weather_forecast(entity_id)
+            forecast_block = await self._fetch_weather_forecast(entity_id, context=context)
             if forecast_block:
                 lines.append(forecast_block)
         return "\n".join(lines)
 
-    async def _fetch_weather_forecast(self, entity_id: str) -> str:
+    async def _fetch_weather_forecast(self, entity_id: str, context=None) -> str:
         """Call weather.get_forecasts service and format daily forecast block.
 
         Returns "" if entity does not support forecast service or call errors.
         """
+        from ...calendar_authorization import async_calendar_allowed  # noqa: PLC0415
+
+        if not await async_calendar_allowed(self._hass, context, entity_id, "read"):
+            return ""
         try:
             resp = await self._hass.services.async_call(
                 "weather",
                 "get_forecasts",
                 {"entity_id": entity_id, "type": "daily"},
                 blocking=True,
+                context=context,
                 return_response=True,
             )
         except Exception as exc:  # noqa: BLE001

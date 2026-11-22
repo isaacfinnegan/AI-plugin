@@ -73,7 +73,7 @@ def _reg(manager: FakeManager) -> HALocalToolRegistry:
     return HALocalToolRegistry(hass)
 
 
-async def _call(reg, tool, args=None, device_id="dev1", msg=""):
+async def _call(reg, tool, args=None, device_id=None, msg=""):
     with patch(
         "custom_components.ai_plugin.tools.ha_local.timers.intent.async_handle",
     ) as handle:
@@ -276,7 +276,7 @@ async def test_calling_satellite_timer_wins_when_unnamed() -> None:
         FakeTimer("t1", None, "dev2", 300),
         FakeTimer("t2", None, "dev1", 60),
     )
-    await _call(_reg(mgr), "cancel_timer")
+    await _call(_reg(mgr), "cancel_timer", device_id="dev1")
     assert mgr.calls == [("cancel", "t2")]
 
 

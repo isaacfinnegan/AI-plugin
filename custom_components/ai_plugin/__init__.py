@@ -14,6 +14,8 @@ from .const import (
     DEFAULT_MEMORY_ENABLED,
     DOMAIN,
 )
+from .ha_policy import POLICY_KEY, legacy_policy, sync_issue
+from .history import HistoryStore
 from .music_ducking import async_setup_listening_duck
 from .diary import DiaryManager
 from .scheduler import Scheduler
@@ -28,69 +30,149 @@ _LOGGER = logging.getLogger(__name__)
 PLATFORMS = [Platform.CONVERSATION, Platform.AI_TASK, Platform.STT]
 
 
+async def async_migrate_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
+    """Snapshot only an unambiguous legacy Assist policy into version 2."""
+    if entry.version > 2:
+        return False
+    if entry.version == 1:
+        options = {**entry.options, POLICY_KEY: legacy_policy(hass)}
+        hass.config_entries.async_update_entry(entry, options=options, version=2)
+    return True
+
+
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up AI Plugin from a config entry."""
     # Home Assistant's own tools (HassTurnOn, GetLiveContext, exposed scripts)
     # come built in; this Home Assistant's MCP server, if configured, is
     # skipped. Other MCP servers are connected as before.
+    sync_issue(hass, entry)
+    if entry.entry_id in hass.data.get(DOMAIN, {}):
+        # A failed setup kept its resources because platform rollback was not
+        # confirmed. Release them now, or refuse to stack a second setup on
+        # platforms that are still loaded.
+        if not await async_unload_entry(hass, entry):
+            raise RuntimeError(
+                "AI Plugin: platforms from a failed setup are still loaded"
+            )
     server_configs: list[dict] = entry.options.get(CONF_MCP_SERVERS, [])
     mcp = MCPToolRegistry(
-        server_configs, builtin=HassToolSource(hass), own_hosts=_own_hosts(hass)
+        server_configs, builtin=HassToolSource(hass, entry), own_hosts=_own_hosts(hass)
     )
-    await mcp.async_setup()
+    scheduler = None
+    registered = False
+    attempted_platforms = []
+    try:
+        await mcp.async_setup()
 
-    # Native persistent memory tool (no external dependencies). Off is for
-    # setups that bring their own memory: the tools, the facts block and the
-    # prompt rules go, the stored facts stay and return when it is back on.
-    memory = (
-        MemoryTool(hass.config.config_dir)
-        if entry.options.get(CONF_MEMORY_ENABLED, DEFAULT_MEMORY_ENABLED)
-        else None
-    )
+        # Native persistent memory tool (no external dependencies). Off is for
+        # setups that bring their own memory: the tools, the facts block and the
+        # prompt rules go, the stored facts stay and return when it is back on.
+        memory = (
+            MemoryTool(hass.config.config_dir)
+            if entry.options.get(CONF_MEMORY_ENABLED, DEFAULT_MEMORY_ENABLED)
+            else None
+        )
 
-    # Local discovery tools (list_areas / list_entities / get_entity /
-    # search_entities) hit HA registries directly — no MCP round-trip.
-    ha_local = HALocalToolRegistry(hass)
+        # Local discovery tools (list_areas / list_entities / get_entity /
+        # search_entities) hit HA registries directly — no MCP round-trip.
+        ha_local = HALocalToolRegistry(hass)
 
-    # Voice recognition state (profiles, audio buffers, model). Created even
-    # when the feature is off, so turning it off can restore the pipelines.
-    voice_id = VoiceIDManager(hass, entry)
-    await voice_id.async_load()
+        # Voice recognition state (profiles, audio buffers, model). Created even
+        # when the feature is off, so turning it off can restore the pipelines.
+        voice_id = VoiceIDManager(hass, entry)
+        await voice_id.async_load()
 
-    # Alarms, reminders and commands for later. Stored, so they survive a restart.
-    scheduler = Scheduler(hass, entry.entry_id)
-    await scheduler.async_load()
+        # Alarms, reminders and commands for later. Stored, so they survive a restart.
+        scheduler = Scheduler(hass, entry.entry_id)
+        await scheduler.async_load()
 
-    # Notes about earlier conversations. Loaded even when the diary is off, so
-    # turning it back on finds the notes that are still within their days.
-    diary = DiaryManager(hass, entry.entry_id)
-    await diary.async_load()
+        # Notes about earlier conversations. Loaded even when the diary is off, so
+        # turning it back on finds the notes that are still within their days.
+        diary = DiaryManager(hass, entry.entry_id)
+        await diary.async_load()
 
-    # Store in hass.data so Orchestrator can retrieve it.
-    hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
-        "mcp": mcp,
-        "memory": memory,
-        "ha_local": ha_local,
-        "voice_id": voice_id,
-        "scheduler": scheduler,
-        "diary": diary,
-    }
+        # Store in hass.data so Orchestrator can retrieve it.
+        hass.data.setdefault(DOMAIN, {})[entry.entry_id] = {
+            "mcp": mcp,
+            "memory": memory,
+            "ha_local": ha_local,
+            "voice_id": voice_id,
+            "scheduler": scheduler,
+            "diary": diary,
+            "history": HistoryStore(),
+        }
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    _schedule_pipeline_sync(hass, entry, voice_id)
-    _refresh_tools_on_entity_changes(hass, entry, mcp)
+        from .history_api import async_setup_history_ui
 
-    # Quieter music while any satellite listens.
-    entry.async_on_unload(async_setup_listening_duck(hass))
+        registered = True
+        await async_setup_history_ui(hass, entry.entry_id)
+        # Forward serially so a failed platform cannot leave a sibling setup
+        # running while rollback unloads resources it depends on.
+        for platform in PLATFORMS:
+            attempted_platforms.append(platform)
+            await hass.config_entries.async_forward_entry_setups(entry, [platform])
+        _schedule_pipeline_sync(hass, entry, voice_id)
+        _refresh_tools_on_entity_changes(hass, entry, mcp)
 
-    # Reload the entry when options change so Orchestrator picks up new settings.
-    entry.async_on_unload(entry.add_update_listener(_async_update_listener))
-    return True
+        # Quieter music while any satellite listens.
+        entry.async_on_unload(async_setup_listening_duck(hass))
+
+        # Reload the entry when options change so Orchestrator picks up new settings.
+        entry.async_on_unload(entry.add_update_listener(_async_update_listener))
+        return True
+
+    except BaseException:
+        # Unload attempted platforms while their entry resources still exist.
+        # A platform can partially register entities before its setup raises.
+        platforms_unloaded = True
+        if attempted_platforms:
+            platforms_unloaded = False
+            try:
+                platforms_unloaded = await hass.config_entries.async_unload_platforms(
+                    entry, attempted_platforms
+                )
+                if not platforms_unloaded:
+                    _LOGGER.error("AI Plugin: platform rollback was incomplete")
+            except Exception:  # noqa: BLE001 — preserve the setup failure
+                _LOGGER.exception("AI Plugin: platform rollback failed")
+        if not platforms_unloaded:
+            # A platform may still be loaded and using these resources. Keep
+            # them; the next setup of this entry releases them once the
+            # platforms unload (Home Assistant skips async_unload_entry for an
+            # entry that failed setup). The original failure is re-raised.
+            _LOGGER.error(
+                "AI Plugin: keeping entry resources while platforms remain loaded"
+            )
+            raise
+        # Keep the original failure while releasing everything acquired so far.
+        entry_data = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+        if registered:
+            from .history_api import async_teardown_history_ui
+
+            async_teardown_history_ui(hass, entry.entry_id)
+        if entry_data is not None:
+            entry_data["history"].discard()
+        if scheduler is not None:
+            scheduler.async_unload()
+        try:
+            await mcp.async_teardown()
+        except Exception:  # noqa: BLE001 — preserve the setup failure
+            _LOGGER.exception("AI Plugin: MCP cleanup after failed setup failed")
+        raise
 
 
 async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
-    """Unload a config entry — tear down MCP connections first."""
+    """Unload platforms before releasing entry resources."""
+    if not await hass.config_entries.async_unload_platforms(entry, PLATFORMS):
+        return False
+
     entry_data: dict | None = hass.data.get(DOMAIN, {}).pop(entry.entry_id, None)
+    from .history_api import async_teardown_history_ui
+
+    history = (entry_data or {}).get("history")
+    if history is not None:
+        history.discard()
+    async_teardown_history_ui(hass, entry.entry_id)
     scheduler: Scheduler | None = (entry_data or {}).get("scheduler")
     if scheduler is not None:
         scheduler.async_unload()
@@ -99,7 +181,7 @@ async def async_unload_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
         # Kill stdio subprocesses and close HTTP sessions to prevent zombies.
         await mcp.async_teardown()
 
-    return await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    return True
 
 
 def _own_hosts(hass: HomeAssistant) -> frozenset[str]:
