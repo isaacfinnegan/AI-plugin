@@ -1,10 +1,7 @@
 """Optional Home Assistant APIs this tool set degrades without.
 
-Both imports are version-dependent, and both fail towards doing MORE
-rather than less: with no exposure API every entity counts as exposed,
-and with no timer constant the well-known key is used. A tool that
-silently stopped seeing the house would be worse than one that sees a
-diagnostic sensor it should not.
+Both imports are version-dependent. Entity exposure checks fail closed if
+the exposure API is unavailable; the timer key has a well-known fallback.
 """
 
 from __future__ import annotations

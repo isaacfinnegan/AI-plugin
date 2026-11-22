@@ -18,6 +18,8 @@ from custom_components.ai_plugin import shortcuts
 from custom_components.ai_plugin.i18n import L
 from custom_components.ai_plugin.shortcuts import async_try_domain_sweep_shortcut
 
+from .shortcut_auth import MEMBER_CTX, install_auth
+
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
 
@@ -58,9 +60,10 @@ def _make_hass(entities=None, areas=None, devices=None):
     area_reg.async_list_areas.return_value = list(areas or AREAS)
     hass._regs = (ent_reg, dev_reg, area_reg)
     hass.states = MagicMock()
-    hass.states.get.return_value = None
+    hass.states.get.return_value = SimpleNamespace(state="off", attributes={})
     hass.services = MagicMock()
     hass.services.async_call = AsyncMock()
+    install_auth(hass)
     return hass, ent_reg, dev_reg, area_reg
 
 
@@ -108,7 +111,7 @@ async def test_all_lights_sweeps_every_area(patched, msg, lang, service):
     hass, ent_reg, dev_reg, area_reg = _make_hass()
     patched(hass, ent_reg, dev_reg, area_reg)
 
-    result = await async_try_domain_sweep_shortcut(hass, msg, lang=lang)
+    result = await async_try_domain_sweep_shortcut(hass, msg, lang=lang, context=MEMBER_CTX)
 
     # Whole-home sweeps confirm out loud — the user cannot see the other rooms.
     expected = L.template(
@@ -135,7 +138,7 @@ async def test_all_lights_beats_caller_area(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "switch all lights off", lang="en", device_id="sat_bed"
+        hass, "switch all lights off", lang="en", device_id="sat_bed", context=MEMBER_CTX,
     )
 
     assert result == (True, "OK, all lights are off.")
@@ -152,7 +155,7 @@ async def test_named_room_scopes_the_sweep(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "turn off all lights in the kitchen", lang="en"
+        hass, "turn off all lights in the kitchen", lang="en", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -167,7 +170,7 @@ async def test_named_room_alias_de(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "mach die Lichter in der Küche aus", lang="de"
+        hass, "mach die Lichter in der Küche aus", lang="de", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -183,7 +186,7 @@ async def test_plural_without_all_uses_caller_room(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "lights off", lang="en", device_id="sat_bed"
+        hass, "lights off", lang="en", device_id="sat_bed", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -198,7 +201,7 @@ async def test_fans_sweep_only_fan_domain(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "turn the fans off", lang="en", device_id="sat_bed"
+        hass, "turn the fans off", lang="en", device_id="sat_bed", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -225,7 +228,7 @@ async def test_fall_through_cases(patched, msg, lang):
     hass, ent_reg, dev_reg, area_reg = _make_hass()
     patched(hass, ent_reg, dev_reg, area_reg)
 
-    result = await async_try_domain_sweep_shortcut(hass, msg, lang=lang)
+    result = await async_try_domain_sweep_shortcut(hass, msg, lang=lang, context=MEMBER_CTX)
 
     assert result is None
     hass.services.async_call.assert_not_awaited()
@@ -240,7 +243,7 @@ async def test_unexposed_lights_are_never_swept(monkeypatch):
     monkeypatch.setattr(shortcuts.registry, "async_should_expose", lambda h, a, e: False)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "switch all lights off", lang="en"
+        hass, "switch all lights off", lang="en", context=MEMBER_CTX,
     )
 
     # Nothing exposed to act on → defer to the LLM, do not actuate.
@@ -255,7 +258,7 @@ async def test_service_failure_falls_through(patched):
     hass.services.async_call = AsyncMock(side_effect=RuntimeError("boom"))
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "switch all lights off", lang="en"
+        hass, "switch all lights off", lang="en", context=MEMBER_CTX,
     )
 
     assert result is None
@@ -271,7 +274,7 @@ async def test_room_scoped_sweep_stays_silent(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "turn off all lights in the kitchen", lang="en"
+        hass, "turn off all lights in the kitchen", lang="en", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -284,7 +287,7 @@ async def test_caller_room_sweep_stays_silent(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "lights off", lang="en", device_id="sat_bed"
+        hass, "lights off", lang="en", device_id="sat_bed", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -296,10 +299,10 @@ async def test_confirmation_names_the_domain(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     lights = await async_try_domain_sweep_shortcut(
-        hass, "turn on all lights", lang="en"
+        hass, "turn on all lights", lang="en", context=MEMBER_CTX,
     )
     hass.services.async_call = AsyncMock()
-    fans = await async_try_domain_sweep_shortcut(hass, "turn off all fans", lang="en")
+    fans = await async_try_domain_sweep_shortcut(hass, "turn off all fans", lang="en", context=MEMBER_CTX)
 
     assert lights == (True, "OK, all lights are on.")
     assert fans == (True, "OK, all fans are off.")
@@ -311,7 +314,7 @@ async def test_confirmation_localized_de(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "mach alle Lichter aus", lang="de"
+        hass, "mach alle Lichter aus", lang="de", context=MEMBER_CTX,
     )
 
     assert result == (True, "OK, alle Lichter sind aus.")

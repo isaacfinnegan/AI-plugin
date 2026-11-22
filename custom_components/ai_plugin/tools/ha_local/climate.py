@@ -15,6 +15,7 @@ from homeassistant.helpers import area_registry as ar
 from homeassistant.helpers import device_registry as dr
 from homeassistant.helpers import entity_registry as er
 
+from ...authorization import DENIED, async_authorize_targets
 from .formatting import _s
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,6 +52,7 @@ class ClimateToolsMixin:
         area: str | None = None,
         exposed_only: bool = True,
         device_id: str | None = None,
+        context=None,
     ) -> str:
         """Set the HVAC mode of one named thermostat, a room's, or the home's only one."""
         hvac_mode = _hvac_mode(mode)
@@ -137,10 +139,13 @@ class ClimateToolsMixin:
                     )
                 targets = climates
 
+        target_ids = tuple(sorted(entry.entity_id for entry in targets))
+        if not await async_authorize_targets(hass, context, target_ids, self._is_exposed):
+            return DENIED
+
         changed: list[str] = []
         already: list[str] = []
-        for entry in sorted(targets, key=lambda e: e.entity_id):
-            eid = entry.entity_id
+        for eid in target_ids:
             st = hass.states.get(eid)
             if st is None or st.state in ("unavailable", "unknown"):
                 return f"[set_climate_mode failed: {eid} is unavailable]"
@@ -160,6 +165,7 @@ class ClimateToolsMixin:
                     {"hvac_mode": hvac_mode},
                     target={"entity_id": eid},
                     blocking=True,
+                    context=context,
                 )
             except Exception as exc:  # noqa: BLE001
                 _LOGGER.exception("AI Plugin set_climate_mode failed")

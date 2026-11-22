@@ -9,6 +9,8 @@ import pytest
 
 from .test_conversation import _baseline_orch  # noqa: F401  # isort: skip (stubs HA first)
 
+from .shortcut_auth import MEMBER_CTX, install_auth
+
 from custom_components.ai_plugin.const import SYSTEM_PROMPT_DEFAULT, SYSTEM_PROMPT_VOICE
 from custom_components.ai_plugin.tools.ha_local import HALocalToolRegistry
 from custom_components.ai_plugin.tools.ha_local.media import (
@@ -48,7 +50,7 @@ async def test_nothing_named_goes_back_to_the_model_and_plays_nothing() -> None:
     hass = MagicMock()
     hass.services.has_service = MagicMock(return_value=True)
     hass.services.async_call = AsyncMock()
-    result = await HALocalToolRegistry(hass)._play_music("music", area="kitchen")
+    result = await HALocalToolRegistry(hass)._play_music("music", area="kitchen", context=MEMBER_CTX)
     assert result == NOTHING_NAMED_RESULT
     hass.services.async_call.assert_not_awaited()
 
@@ -83,7 +85,9 @@ def _registry(playlists=None, shuffle=False, search_fails=False):
         return None
 
     hass.services.async_call = AsyncMock(side_effect=_call)
+    install_auth(hass)
     registry = HALocalToolRegistry(hass)
+    registry._is_exposed = lambda _: True
     registry._music_area = MagicMock(return_value=SimpleNamespace(name="hobby"))
     registry._music_player_in_area = MagicMock(return_value=SPEAKER)
     return registry
@@ -96,7 +100,7 @@ def _calls(registry, service):
 
 
 async def _taste(registry, query="electronic"):
-    return await registry._play_music(query, "hobby", from_taste=True)
+    return await registry._play_music(query, "hobby", from_taste=True, context=MEMBER_CTX)
 
 
 @pytest.mark.parametrize(
@@ -181,7 +185,7 @@ async def test_it_shuffles_before_it_plays() -> None:
 async def test_something_named_plays_in_order_again() -> None:
     registry = _registry()
     await _taste(registry)
-    await registry._play_music("Abbey Road", "hobby", media_type="album")
+    await registry._play_music("Abbey Road", "hobby", media_type="album", context=MEMBER_CTX)
     assert _calls(registry, "shuffle_set")[-1].args[2] == {"shuffle": False}
     assert _calls(registry, "play_media")[-1].kwargs["service_data"]["media_id"] == "Abbey Road"
 
@@ -196,13 +200,13 @@ async def test_it_shuffles_even_if_the_speaker_reports_it_already_does() -> None
 async def test_a_speaker_shuffled_on_purpose_stays_shuffled() -> None:
     registry = _registry(shuffle=True)
     await _taste(registry)
-    await registry._play_music("Abbey Road", "hobby", media_type="album")
+    await registry._play_music("Abbey Road", "hobby", media_type="album", context=MEMBER_CTX)
     assert [c.args[2] for c in _calls(registry, "shuffle_set")] == [{"shuffle": True}]
 
 
 async def test_something_named_never_touches_shuffle_otherwise() -> None:
     registry = _registry()
-    await registry._play_music("Enya", "hobby")
+    await registry._play_music("Enya", "hobby", context=MEMBER_CTX)
     assert _calls(registry, "shuffle_set") == []
     assert _calls(registry, "search") == []
 

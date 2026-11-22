@@ -229,7 +229,7 @@ async def test_tool_loop_single_tool_call() -> None:
     reply = await orch.async_process("What time is it?", "c", "en")
 
     assert reply == "It is 22:00."
-    mock_mcp.call_tool.assert_awaited_once_with("get_time", {}, device_id=None, user_id=None)
+    mock_mcp.call_tool.assert_awaited_once_with("get_time", {}, device_id=None, user_id=None, context=None)
 
 
 async def test_process_with_summarization_enabled() -> None:
@@ -724,6 +724,7 @@ def _voice_orch_with_intent(tool_name: str, reply: str) -> Orchestrator:
         ),
         ChatResponse(content=reply, tool_calls=[]),
     ])
+    provider.async_complete = AsyncMock(return_value=reply)
     orch._provider = provider
     mcp = MagicMock()
     mcp.get_tool_schemas = MagicMock(

@@ -61,3 +61,23 @@ def mock_setup_entry():
         AsyncMock(return_value=True),
     ) as mock:
         yield mock
+
+
+@pytest.fixture
+def expose_all_to_conversation(monkeypatch):
+    """Give registry-level tests an explicit Home Assistant exposure setup.
+
+    Local tools fail closed when the exposure API is missing, so tests that
+    exercise tool behaviour on a bare MagicMock hass must say which entities
+    the conversation assistant may see. Only the "conversation" assistant is
+    exposed, so the assistant name the code asks about is still checked.
+    Tests of the fail-closed paths do not use this fixture.
+    """
+    from custom_components.ai_plugin.tools.ha_local import exposure
+
+    monkeypatch.setattr(exposure, "_EXPOSURE_API_AVAILABLE", True)
+    monkeypatch.setattr(
+        exposure,
+        "_ha_should_expose",
+        lambda hass, assistant, entity_id: assistant == "conversation",
+    )

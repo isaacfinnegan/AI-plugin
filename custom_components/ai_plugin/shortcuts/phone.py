@@ -19,9 +19,10 @@ import asyncio
 import logging
 import re
 from dataclasses import dataclass
+from collections.abc import Iterable
 from typing import Any, Callable
 
-from homeassistant.core import Context, HomeAssistant
+from homeassistant.core import HomeAssistant
 from homeassistant.util import slugify
 
 from ..i18n import L
@@ -165,10 +166,21 @@ def resolve_owner(
     return next(iter(candidates)) if len(candidates) == 1 else None
 
 
-async def async_notify_person(hass: HomeAssistant, person_id: str, title: str, text: str) -> bool:
-    """Send a plain notification to a person's phones; True if one took it."""
+async def async_notify_phones(
+    hass: HomeAssistant,
+    phones: Iterable[Phone],
+    title: str,
+    text: str,
+    *,
+    context=None,
+) -> bool:
+    """Send a plain notification to exactly ``phones``; True if one took it.
+
+    This sends and does not authorize: the caller passes the frozen phones it
+    authorized (``delivery_authorization``) and nothing else is looked up.
+    """
     sent = False
-    for phone in phones_of(hass, person_id):
+    for phone in tuple(phones):
         payload: dict[str, Any] = {"title": title, "message": text}
         if not phone.apple:
             # At normal priority Android holds a push back while the phone is
@@ -180,12 +192,25 @@ async def async_notify_person(hass: HomeAssistant, person_id: str, title: str, t
                 phone.service,
                 payload,
                 blocking=True,
-                context=Context(),
+                context=context,
             )
             sent = True
         except Exception:  # noqa: BLE001 — one phone must not stop the others
             _LOGGER.warning("AI Plugin: notifying %s failed", phone.name, exc_info=True)
     return sent
+
+
+async def async_notify_person(hass: HomeAssistant, person_id: str, title: str, text: str, *, context=None) -> bool:
+    """Send a notification to a person's phones, with no authorization check.
+
+    Only for text whose recipient was fixed when it was written, such as the
+    scheduler's reminders for their own person. A request made by a user on
+    someone's behalf goes through ``async_authorize_phone_delivery`` and
+    ``async_notify_phones`` instead.
+    """
+    return await async_notify_phones(
+        hass, phones_of(hass, person_id), title, text, context=context
+    )
 
 
 def _payload(phone: Phone, lang: str) -> dict[str, Any]:
@@ -209,10 +234,10 @@ def _payload(phone: Phone, lang: str) -> dict[str, Any]:
     }
 
 
-async def _send(hass: HomeAssistant, phone: Phone, lang: str) -> bool:
+async def _send(hass: HomeAssistant, phone: Phone, lang: str, context=None) -> bool:
     try:
         await hass.services.async_call(
-            "notify", phone.service, _payload(phone, lang), blocking=True, context=Context()
+            "notify", phone.service, _payload(phone, lang), blocking=True, context=context
         )
     except Exception:  # noqa: BLE001 — one phone failing must not stop the others
         _LOGGER.warning("AI Plugin find phone: ringing %s failed", phone.name, exc_info=True)
@@ -220,11 +245,11 @@ async def _send(hass: HomeAssistant, phone: Phone, lang: str) -> bool:
     return True
 
 
-async def _ring_again(hass: HomeAssistant, phones: list[Phone], lang: str) -> None:
+async def _ring_again(hass: HomeAssistant, phones: Iterable[Phone], lang: str, context=None) -> None:
     for _ in range(RINGS - 1):
         await asyncio.sleep(RING_GAP_S)
         for phone in phones:
-            await _send(hass, phone, lang)
+            await _send(hass, phone, lang, context)
 
 
 def _last_seen(hass: HomeAssistant, phones: list[Phone], lang: str) -> str:
@@ -242,7 +267,7 @@ def _last_seen(hass: HomeAssistant, phones: list[Phone], lang: str) -> str:
 
 
 async def async_ring_phone(
-    hass: HomeAssistant, person_id: str, lang: str, *, own: bool
+    hass: HomeAssistant, person_id: str, lang: str, *, own: bool, context=None
 ) -> str | None:
     """Ring every phone of ``person_id`` and return what to say.
 
@@ -250,14 +275,26 @@ async def async_ring_phone(
     announced as a success; the remaining rings follow in the background.
     Returns None when the person has no phone that can ring.
     """
-    phones = phones_of(hass, person_id)
+    from ..action_denied import ActionDenied  # noqa: PLC0415
+    from ..delivery_authorization import async_authorize_person  # noqa: PLC0415
+
+    # Ringing is a notify call: the phone's tracker is no permission for it.
+    # The phones are frozen once, before the check, and are the only ones
+    # rung, here and in the repeat rings. A caller who may not ring this
+    # person is told so before anything is said about their phones.
+    phones = tuple(phones_of(hass, person_id))
+    try:
+        await async_authorize_person(hass, context, person_id)
+    except ActionDenied as denied:
+        _LOGGER.info("AI Plugin find phone: denied (%s)", denied.reason)
+        return denied.message
     if not phones:
         return None
-    sent = [phone for phone in phones if await _send(hass, phone, lang)]
+    sent = [phone for phone in phones if await _send(hass, phone, lang, context)]
     if not sent:
         return L.template("phone_failed", lang)
     if RINGS > 1:
-        hass.async_create_task(_ring_again(hass, sent, lang))
+        hass.async_create_task(_ring_again(hass, tuple(sent), lang, context))
     _LOGGER.info(
         "AI Plugin find phone: ringing %s (%s)",
         person_id, ", ".join(phone.name for phone in sent),

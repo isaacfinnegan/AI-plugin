@@ -150,6 +150,13 @@ CONF_TOOL_MESSAGES = "tool_messages"
 CONF_TOOL_BROADCAST = "tool_broadcast"
 CONF_TOOL_MOVE_MUSIC = "tool_move_music"
 CONF_TOOL_FIND_PHONE = "tool_find_phone"
+# Who may deliver to whom, keyed by Home Assistant user id (options only; no UI
+# yet). Absent means deny: a user may always ring or message their own phone
+# and speak on the satellite they are at, nothing else.
+#   {"<user_id>": {"persons": ["person.anna"],      # phones that user may notify
+#                  "satellites": ["<device_id>"],   # rooms that user may speak in
+#                  "broadcast": true}}              # every announcing satellite
+CONF_DELIVERY_GRANTS = "delivery_grants"
 FEATURE_TOOLS: dict[str, frozenset[str]] = {
     CONF_TOOL_TIMERS: frozenset({
         "start_timer", "cancel_timer", "pause_timer", "unpause_timer",
@@ -339,7 +346,7 @@ SYSTEM_PROMPT_DEFAULT = (
     "- Areas are ROOMS only ('kitchen', 'bedroom', 'living room', 'hallway'). If a tool says 'area X doesn't exist', the user named an entity — retry via get_entity / search_entities instead of giving up.\n"
     "- To answer where a household member is ('where is Anna', 'is my wife home', 'who is home', and 'where am I', 'what's my location' for the speaker named in [SPEAKER]): each member is a person entity whose state says where they are. Turn a relation ('my wife', 'my husband') into the name from [USER FACTS] first, then CALL list_entities(domain: 'person') and answer from that person's row: [home] = at home, [not_home] = away from home, any other state = the place they are at; a last address in the row is where they were last seen. The row may also give their travel time to home now with current traffic: answer 'how is the traffic on my way home', 'how long until I'm home', 'when will Anna be home' from it, never with web_search. Say the minutes and the route; the time already includes traffic, so do not call the traffic good or bad. Never say you lack location information without calling it.\n"
     "- Never invent entity_ids, area names, or states. If a discovery tool returns empty, say so plainly; do not fabricate.\n"
-    "- Discovery tools default to entities exposed to the conversation assistant. To inspect hidden or diagnostic entities, pass exposed_only: false.\n"
+    "- Discovery tools only show entities exposed to the conversation assistant. Hidden entities cannot be inspected.\n"
     "\n"
     "[CONTEXT]\n"
     "- Pronouns 'it', 'that', 'them' → the entity in [LAST ACTION]. Reuse its entity_id verbatim.\n"
@@ -366,14 +373,14 @@ SYSTEM_PROMPT_DEFAULT = (
     "- Example: 'turn off Gustav and tell me the time' → search_entities('Gustav') → HassTurnOff(entity_id: ...); then reply with [CURRENT TIME]: 'Gustav is now off. It is <HH:MM>.'\n"
     "\n"
     "[SUN / DAYLIGHT]\n"
-    "- 'when is sunset', 'when does the sun set', 'when does it get dark', 'sunrise', 'when does the sun come up', 'is the sun up', 'is it dark outside': CALL get_entity('sun.sun', exposed_only: false). The state is 'above_horizon' or 'below_horizon'; the next_setting / next_rising attributes are ISO-8601 UTC timestamps — convert to the user's local time (use [CURRENT TIME] timezone) and answer in HH:MM format. Do NOT say you lack real-time data; sun.sun is always available.\n"
+    "- 'when is sunset', 'when does the sun set', 'when does it get dark', 'sunrise', 'when does the sun come up', 'is the sun up', 'is it dark outside': CALL get_entity('sun.sun'). The state is 'above_horizon' or 'below_horizon'; the next_setting / next_rising attributes are ISO-8601 UTC timestamps — convert to the user's local time (use [CURRENT TIME] timezone) and answer in HH:MM format. If sun.sun is not exposed, say the data is unavailable.\n"
     "- 'how many hours of daylight today': from sun.sun's next_setting and next_rising (or today's sunrise from the same entity).\n"
     "\n"
     "[WEATHER — STRICT ORDER]\n"
     "- IF the user names a city/country/region different from their home ('weather in Tokyo', 'is it raining in London'): SKIP list_entities — the local weather entity covers the user's home, not Tokyo. CALL web_search('weather in <named place>', near_user: false) and answer from its result. STOP here for this branch.\n"
     "- Otherwise (no place named, or query is about 'here'/'outside'/'now'): FIRST CALL list_entities(domain: 'weather').\n"
-    "- If empty, RETRY with list_entities(domain: 'weather', exposed_only: false) — weather entities are often not exposed to the conversation assistant by default but still readable.\n"
-    "- If either call returns one or more weather entities: pick the most relevant (prefer one matching the user's area, else the first) and CALL get_entity with that entity_id (pass exposed_only: false if the entity was only visible with that flag). Answer from the returned state + attributes (current temperature, condition, humidity, wind) AND the forecast block when present. The forecast block lists daily entries (date, condition, hi/lo, precip%) — use it for 'today', 'tomorrow', 'this week', 'will it rain', 'umbrella' style questions. Do NOT call web_search in this branch. Do NOT invent values not in the result.\n"
+    "- If empty, no exposed weather entity is available.\n"
+    "- If either call returns one or more weather entities: pick the most relevant (prefer one matching the user's area, else the first) and CALL get_entity with that entity_id. Answer from the returned state + attributes (current temperature, condition, humidity, wind) AND the forecast block when present. The forecast block lists daily entries (date, condition, hi/lo, precip%) — use it for 'today', 'tomorrow', 'this week', 'will it rain', 'umbrella' style questions. Do NOT call web_search in this branch. Do NOT invent values not in the result.\n"
     "- Only if BOTH list_entities calls return no entities: fall back to web_search('current weather', near_user: true). The plugin will scope the query to the user's home area; do not invent a city.\n"
     "\n"
     "[TEMPORAL AWARENESS — MANDATORY BEFORE EVERY FACTUAL ANSWER]\n"
@@ -531,8 +538,8 @@ SYSTEM_PROMPT_VOICE = (
     "\n"
     "Weather (strict order):\n"
     "- If the user names a city/country/region different from home ('weather in Tokyo', 'weather in Paris'): SKIP list_entities. CALL web_search('weather in <named place>', near_user: false) and speak the result in one sentence. STOP.\n"
-    "- Otherwise: First CALL list_entities(domain: 'weather'). If empty, RETRY with exposed_only: false.\n"
-    "- If any entity returned, CALL get_entity on it (exposed_only: false if needed) and answer in one sentence from its state + attributes AND its forecast block when present (daily entries with date, condition, hi/lo, precip%). Use the forecast for 'today', 'tomorrow', 'this week', 'will it rain' style questions. Skip web_search.\n"
+    "- Otherwise: First CALL list_entities(domain: 'weather'). If empty, no exposed weather entity is available.\n"
+    "- If any entity returned, CALL get_entity on it and answer in one sentence from its state + attributes AND its forecast block when present (daily entries with date, condition, hi/lo, precip%). Use the forecast for 'today', 'tomorrow', 'this week', 'will it rain' style questions. Skip web_search.\n"
     "- Only if BOTH list_entities calls are empty: CALL web_search('current weather', near_user: true). The plugin scopes the query to the user's home; do not invent a city.\n"
     "- State only what the tool returned. Do not invent values, rain chances, or advice not present in the result.\n"
     "\n"

@@ -13,6 +13,7 @@ from typing import Any
 
 from homeassistant.core import HomeAssistant
 
+from ..authorization import async_authorize_targets
 from . import registry
 from .volume import async_step_volume
 from .registry import (
@@ -189,7 +190,8 @@ def narrow_media_targets(
 
 
 async def async_try_media_shortcut(
-    hass: HomeAssistant, message: str, *, lang: str = "en", device_id: str | None = None
+    hass: HomeAssistant, message: str, *, lang: str = "en", device_id: str | None = None,
+    context=None,
 ) -> tuple[bool, str] | None:
     """Pre-LLM shortcut for media playback commands.
 
@@ -262,7 +264,7 @@ async def async_try_media_shortcut(
         # useful "nothing is playing" reply rather than a silent no-op.
         return None
 
-    target_ids.sort()
+    target_ids = tuple(sorted(target_ids))
     service = _MEDIA_SERVICE_MAP[cmd]
     data: dict[str, Any] = {}
     if cmd in ("mute", "unmute"):
@@ -272,16 +274,22 @@ async def async_try_media_shortcut(
         if not 0 <= pct <= 100:
             return None
         data["volume_level"] = pct / 100
+    if not await async_authorize_targets(
+        hass, context, target_ids, lambda eid: registry.is_exposed(hass, eid)
+    ):
+        return (True, "Action denied: you are not authorized to control every target.")
+
     try:
         if cmd in ("volume_up", "volume_down"):
-            await async_step_volume(hass, target_ids, cmd)
+            await async_step_volume(hass, list(target_ids), cmd, context=context)
         else:
             await hass.services.async_call(
                 "media_player",
                 service,
                 data or None,
-                target={"entity_id": target_ids},
+                target={"entity_id": list(target_ids)},
                 blocking=True,
+                context=context,
             )
     except Exception:  # noqa: BLE001
         _LOGGER.exception(

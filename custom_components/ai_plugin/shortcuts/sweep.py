@@ -12,6 +12,7 @@ import re
 
 from homeassistant.core import Context, HomeAssistant
 
+from ..authorization import async_authorize_targets
 from ..i18n import L
 from . import registry
 from .actions import _match_action_intent
@@ -116,6 +117,7 @@ async def async_try_domain_sweep_shortcut(
     lang: str = "en",
     device_id: str | None = None,
     confirm: bool = False,
+    context: Context | None = None,
 ) -> tuple[bool, str] | None:
     """Pre-LLM shortcut: switch every light/fan/socket in a scope on or off.
 
@@ -180,13 +182,19 @@ async def async_try_domain_sweep_shortcut(
         # silently swallowing the command.
         return None
 
+    ids = tuple(ids)
+    if not await async_authorize_targets(
+        hass, context, ids, lambda eid: registry.is_exposed(hass, eid)
+    ):
+        return (True, "Action denied: you are not authorized to control every target.")
+
     try:
         await hass.services.async_call(
             "homeassistant",
             service,
-            {"entity_id": ids},
+            {"entity_id": list(ids)},
             blocking=True,
-            context=Context(),
+            context=context,
         )
     except Exception:  # noqa: BLE001
         _LOGGER.exception(

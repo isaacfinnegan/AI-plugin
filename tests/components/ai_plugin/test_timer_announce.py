@@ -119,7 +119,7 @@ async def test_routed_timer_speaks_in_the_pipeline_voice(speech, monkeypatch) ->
     speech.services.async_call.assert_awaited_once_with(
         "mic_to_mediaplayer", "announce",
         {"satellite_entity_id": "assist_satellite.bad", "audio_url": "/api/tts_proxy/x.flac"},
-        blocking=False,
+        blocking=False, context=None,
     )
 
 
@@ -149,7 +149,7 @@ async def test_unrouted_satellite_announces_the_rendered_audio(speech, monkeypat
             "message": "Timer is up.",
             "media_id": "http://ha:8123/api/tts_proxy/x.flac",
         },
-        blocking=False,
+        blocking=False, context=None,
     )
 
 
@@ -160,7 +160,7 @@ async def test_without_a_pipeline_voice_the_text_is_sent(speech, monkeypatch) ->
     speech.services.async_call.assert_awaited_once_with(
         "mic_to_mediaplayer", "announce",
         {"satellite_entity_id": "assist_satellite.bad", "message": "Der Timer pasta ist abgelaufen."},
-        blocking=False,
+        blocking=False, context=None,
     )
 
 

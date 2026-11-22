@@ -39,6 +39,7 @@ import ssl
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from enum import Enum
+from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlparse
 
@@ -60,6 +61,7 @@ else:  # mcp 1
 
     streamable_http_client = None
 
+from ..action_denied import ActionDenied
 from ..context_manager import ContextManager
 from ..providers import mcp_tool_input_schema, openai_tool_schema
 
@@ -367,6 +369,8 @@ class _MCPServerConnection:
             if _is_error_result(result) and not text.lstrip().startswith("["):
                 return f"[Tool {name!r} failed: {text}]"
             return text
+        except ActionDenied:
+            raise
         except TimeoutError:
             _LOGGER.warning(
                 "AI Plugin MCP: tool %r on %r timed out after %.0fs",
@@ -545,6 +549,32 @@ def is_own_ha_mcp(config: dict[str, Any], own_hosts: frozenset[str]) -> bool:
     return (urlparse(url).hostname or "").lower() in own_hosts
 
 
+@dataclass(frozen=True)
+class ToolOffer:
+    """Immutable route and serialized schema captured for one turn."""
+
+    name: str
+    real_name: str
+    server: Any
+    schema_json: str
+
+
+@dataclass(frozen=True)
+class TurnCatalog:
+    """Per-turn routes, never stored on the shared registry."""
+
+    registry: Any
+    principal: str | None
+    device_id: str | None
+    offers: tuple[ToolOffer, ...]
+
+    def schemas(self) -> list[dict[str, Any]]:
+        return [json.loads(offer.schema_json) for offer in self.offers]
+
+    def route(self, name: str) -> ToolOffer | None:
+        return next((offer for offer in self.offers if offer.name == name), None)
+
+
 class MCPToolRegistry:
     """Manages all MCP server connections for a single config entry.
 
@@ -579,6 +609,7 @@ class MCPToolRegistry:
             self._servers.insert(0, builtin)
         # model-facing or real name → (server, real name) for routing
         self._tool_index: dict[str, tuple[Any, str]] = {}
+        self._closed = False
 
     # ── lifecycle ─────────────────────────────────────────────────────────────
 
@@ -594,14 +625,9 @@ class MCPToolRegistry:
         if self._builtin is not None:
             if not self._builtin.ok and self._replaced:
                 _LOGGER.warning(
-                    "AI Plugin: using the configured Home Assistant MCP server, "
-                    "because Home Assistant's own tools could not be read"
+                    "AI Plugin: Home Assistant tools are unavailable; configured "
+                    "Home Assistant MCP fallback is disabled to prevent privilege escalation"
                 )
-                at = self._servers.index(self._builtin)
-                fallback = [_MCPServerConnection(cfg) for cfg in self._replaced]
-                self._servers[at:at + 1] = fallback
-                for server in fallback:
-                    await server.async_start()
             elif self._replaced:
                 _LOGGER.info(
                     "AI Plugin: Home Assistant's tools are built in; the configured "
@@ -642,6 +668,7 @@ class MCPToolRegistry:
         Must be called from async_unload_entry to prevent zombie processes
         when HA restarts or the user removes the integration.
         """
+        self._closed = True
         if not self._servers:
             return
         await asyncio.gather(
@@ -669,6 +696,96 @@ class MCPToolRegistry:
 
     # ── tool access ───────────────────────────────────────────────────────────
 
+    async def _active_user(self, principal: str | None) -> Any:
+        if not isinstance(principal, str) or not principal:
+            return None
+        hass = getattr(self._builtin, "_hass", None)
+        if hass is None:
+            return None
+        try:
+            user = await hass.auth.async_get_user(principal)
+            return user if user and user.is_active is True else None
+        except Exception:  # noqa: BLE001 -- authentication failures deny
+            return None
+
+    async def async_discover(self, *, context: Any, device_id: str | None = None) -> TurnCatalog:
+        """Discover only this principal's tools, without a shared user cache."""
+        principal = getattr(context, "user_id", None)
+        user = await self._active_user(principal)
+        candidates: list[tuple[Any, Any]] = []
+        if user is not None and not self._closed:
+            for server in tuple(self._servers):
+                if isinstance(server, _MCPServerConnection):
+                    grants = server._config.get("authorized_admin_tools")
+                    if not server.connected or user.is_admin is not True or not isinstance(grants, list):
+                        continue
+                    candidates.extend((server, t) for t in server.tools if t.name in grants)
+                elif server is self._builtin:
+                    try:
+                        tools = await server.async_discover_tools(context=context, device_id=device_id)
+                        candidates.extend((server, t) for t in tools)
+                    except ActionDenied:
+                        raise
+                    except Exception:  # noqa: BLE001 -- discovery fails closed
+                        _LOGGER.warning("AI Plugin: HA tool discovery failed", exc_info=True)
+        # Recheck user after awaited discovery and filter against current grants.
+        user = await self._active_user(principal) if candidates else None
+        if user is None or self._closed or getattr(context, "user_id", None) != principal:
+            candidates = []
+        else:
+            candidates = [
+                (s, t) for s, t in candidates
+                if s in self._servers and (
+                    not isinstance(s, _MCPServerConnection) or (
+                        s.connected and user.is_admin is True
+                        and isinstance(s._config.get("authorized_admin_tools"), list)
+                        and t.name in s._config["authorized_admin_tools"]
+                        and any(current.name == t.name for current in s.tools)
+                    )
+                )
+            ]
+        names = _model_names([tool for _, tool in candidates])
+        counts: dict[str, int] = {}
+        for _, tool in candidates:
+            name = names.get(tool.name, tool.name)
+            counts[name] = counts.get(name, 0) + 1
+        offers = []
+        for server, tool in candidates:
+            name = names.get(tool.name, tool.name)
+            if counts[name] != 1:
+                continue
+            schema = openai_tool_schema(tool)
+            schema["function"]["name"] = name
+            offers.append(ToolOffer(name, tool.name, server, json.dumps(schema, sort_keys=True)))
+        return TurnCatalog(self, principal, device_id, tuple(offers))
+
+    async def async_call_offered(
+        self, catalog: TurnCatalog, name: str, arguments: dict[str, Any], *,
+        context: Any, device_id: str | None = None, user_id: str | None = None,
+    ) -> str:
+        """Dispatch to the offered source only, with fresh authorization."""
+        offer = catalog.route(name) if catalog.registry is self else None
+        principal = getattr(context, "user_id", None)
+        if (offer is None or self._closed or principal != catalog.principal
+                or device_id != catalog.device_id or not principal):
+            return "[Tool denied: not offered to this user for this turn.]"
+        server = offer.server
+        user = await self._active_user(principal)
+        if (user is None or self._closed or getattr(context, "user_id", None) != principal
+                or server not in self._servers):
+            return "[Tool denied: authorization changed.]"
+        if isinstance(server, _MCPServerConnection):
+            grants = server._config.get("authorized_admin_tools")
+            if (user.is_admin is not True or not server.connected
+                    or not isinstance(grants, list) or offer.real_name not in grants
+                    or sum(t.name == offer.real_name for t in server.tools) != 1):
+                return "[Tool denied: external MCP authorization changed.]"
+        elif server is not self._builtin:
+            return "[Tool denied: source unavailable.]"
+        return await server.call_tool(
+            offer.real_name, arguments, device_id=device_id, user_id=user_id, context=context
+        )
+
     def _model_names(self) -> dict[str, str]:
         return _model_names([t for s in self._servers for t in s.tools])
 
@@ -677,7 +794,9 @@ class MCPToolRegistry:
         names = self._model_names()
         schemas = []
         for server in self._servers:
-            if server.connected:
+            # This shared catalog has no authenticated turn. External schemas
+            # cannot be offered safely until per-turn discovery exists.
+            if server.connected and not isinstance(server, _MCPServerConnection):
                 for tool in _distinct(server.tools):
                     schema = openai_tool_schema(tool)
                     schema["function"]["name"] = names.get(tool.name, tool.name)
@@ -709,6 +828,7 @@ class MCPToolRegistry:
         *,
         device_id: str | None = None,
         user_id: str | None = None,
+        context=None,
     ) -> str:
         """Route a tool call to the owning server and return the result.
 
@@ -727,8 +847,37 @@ class MCPToolRegistry:
         if route is None:
             return f"[Unknown tool: {name!r}]"
         server, real_name = route
+        # Shared server credentials confer no authority on the caller. Grants
+        # name real tools on this exact configured server, never model aliases.
+        if isinstance(server, _MCPServerConnection):
+            grants = server._config.get("authorized_admin_tools")
+            hass = getattr(self._builtin, "_hass", None)
+            principal = getattr(context, "user_id", None)
+            if (
+                not isinstance(grants, list)
+                or real_name not in grants
+                or not isinstance(principal, str)
+                or not principal
+                or hass is None
+            ):
+                return "[Tool denied: external MCP authorization required.]"
+            try:
+                user = await hass.auth.async_get_user(principal)
+                if not user or user.is_active is not True or user.is_admin is not True:
+                    return "[Tool denied: external MCP authorization required.]"
+            except Exception:  # noqa: BLE001 -- authorization failures must fail closed
+                return "[Tool denied: external MCP authorization required.]"
+            # The server's config and tool inventory may change while awaiting auth.
+            current_grants = server._config.get("authorized_admin_tools")
+            if (
+                not isinstance(current_grants, list)
+                or real_name not in current_grants
+                or not any(tool.name == real_name for tool in server.tools)
+                or self._tool_index.get(name) != (server, real_name)
+            ):
+                return "[Tool denied: external MCP authorization changed.]"
         return await server.call_tool(
-            real_name, arguments, device_id=device_id, user_id=user_id
+            real_name, arguments, device_id=device_id, user_id=user_id, context=context
         )
 
     # ── private ───────────────────────────────────────────────────────────────

@@ -14,6 +14,8 @@ import logging
 import re
 from typing import Any
 
+from ..authorization import DENIED
+from ..calendar_authorization import async_calendar_allowed
 from ..i18n import L
 from ..scheduler.when import WhenError, on_weekday_said, parse_clock, parse_day, weekday_said
 
@@ -99,6 +101,7 @@ async def async_add_event(
     now: datetime,
     user_message: str = "",
     language: str | None = None,
+    context=None,
 ) -> str:
     """Create the event. Never raises; errors go back to the model."""
     summary = str(arguments.get("summary") or "").strip()
@@ -117,6 +120,8 @@ async def async_add_event(
         names = ", ".join(name for _, name in calendars)
         return f"[Not added: ask which calendar: {names}.]"
     entity_id, name = calendars[0]
+    if not await async_calendar_allowed(hass, context, entity_id, "control"):
+        return DENIED
 
     try:
         lang = (language or "en").split("-")[0].lower()
@@ -302,6 +307,7 @@ async def async_remove_event(
     now: datetime,
     user_message: str | None = None,
     previous_reply: str = "",
+    context=None,
 ) -> str:
     """Remove the one event the user named. Never raises; errors go back to the model.
 
@@ -329,6 +335,10 @@ async def async_remove_event(
             span = f"on {day.strftime('%A')} {day.isoformat()}"
     except WhenError as exc:
         return f"[Not removed: {exc}]"
+
+    for entity_id, _ in calendars:
+        if not await async_calendar_allowed(hass, context, entity_id, "read"):
+            return DENIED
 
     found = []  # (entity, calendar name, event)
     for entity_id, name in calendars:
@@ -362,6 +372,8 @@ async def async_remove_event(
         )
 
     entity, name, event = matching[0]
+    if not await async_calendar_allowed(hass, context, entity.entity_id, "control"):
+        return DENIED
     if user_message is not None and not _named_by_user(
         event.summary or "", user_message, previous_reply
     ):

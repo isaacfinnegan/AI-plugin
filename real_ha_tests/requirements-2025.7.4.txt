@@ -1,0 +1,9 @@
+# Core and conversation requirements for HA 2025.7.4 on Python 3.13.
+homeassistant==2025.7.4
+hassil==2.2.3
+home-assistant-intents==2025.6.23
+# aiodns 3.5.0 is incompatible with pycares 5 despite its open dependency.
+pycares<5
+# mcp 1.5.0 lacks the streamable HTTP module used by this integration.
+mcp==1.26.0
+-r ../requirements_test.txt

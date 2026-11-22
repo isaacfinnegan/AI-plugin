@@ -12,6 +12,8 @@ from .test_conversation import _baseline_orch  # noqa: F401  # isort: skip (stub
 
 from custom_components.ai_plugin.shortcuts.volume import async_step_volume
 
+from .shortcut_auth import MEMBER_CTX, install_auth
+
 SPEAKER = "media_player.hobby"
 
 
@@ -22,6 +24,7 @@ def _hass(volume=0.4, ducks=None):
         state="playing", attributes={} if volume is None else {"volume_level": volume}
     )
     hass.services.async_call = AsyncMock()
+    install_auth(hass)
     return hass
 
 
@@ -98,5 +101,5 @@ async def test_the_shortcut_uses_the_same_step(monkeypatch) -> None:
     monkeypatch.setattr(registry.dr, "async_get", lambda _: MagicMock())
     monkeypatch.setattr(registry.ar, "async_get", lambda _: MagicMock())
     monkeypatch.setattr(registry, "is_exposed", lambda *_: True)
-    assert await async_try_media_shortcut(hass, "volume down", lang="en") == (True, "")
+    assert await async_try_media_shortcut(hass, "volume down", lang="en", context=MEMBER_CTX) == (True, "")
     assert _set_to(hass) == 0.3

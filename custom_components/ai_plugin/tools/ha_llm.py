@@ -27,6 +27,8 @@ from typing import Any
 
 from homeassistant.core import Context, HomeAssistant
 
+from ..action_denied import ActionDenied
+
 _LOGGER = logging.getLogger(__name__)
 
 # The same cap as an MCP call: a hung tool must not stall a voice reply.
@@ -83,13 +85,14 @@ def llm_context(
     language: str | None = None,
     device_id: str | None = None,
     user_id: str | None = None,
+    context: Context | None = None,
 ) -> Any:
     """The context a call runs in. Fields differ between Home Assistant
     versions, so only the ones this version has are passed."""
     llm = _llm()
     values: dict[str, Any] = {
         "platform": PLATFORM,
-        "context": Context(user_id=user_id),
+        "context": context if context is not None else Context(user_id=user_id),
         # "*" is what the MCP server sends: tool results keep the wording the
         # plugin's checks and the model have seen until now.
         "language": "*" if language is None else language,
@@ -129,10 +132,22 @@ class HassToolSource:
     is_home_assistant = True
     name = "Home Assistant"
 
-    def __init__(self, hass: HomeAssistant) -> None:
+    def __init__(self, hass: HomeAssistant, entry: Any = None) -> None:
         self._hass = hass
+        self._entry = entry
         self._tools: list[HassTool] = []
         self.ok = False
+
+    def _policy(self) -> tuple[str, bool]:
+        """Read the current entry policy; malformed v2 policy denies all tools."""
+        from ..ha_policy import POLICY_KEY, valid_policy  # noqa: PLC0415
+
+        if self._entry is None:
+            raise ValueError("Home Assistant tool policy requires an entry")
+        policy = self._entry.options.get(POLICY_KEY)
+        if not valid_policy(policy):
+            raise ValueError("Home Assistant tool policy requires admin review")
+        return policy["api"], policy["read_only"]
 
     @property
     def tools(self) -> list[HassTool]:
@@ -150,26 +165,43 @@ class HassToolSource:
 
     async def _api(self, context: Any) -> Any:
         llm = _llm()
-        apis, read_only = mcp_server_settings(self._hass)
-        try:
-            api = await llm.async_get_api(self._hass, apis, context)
-        except Exception:  # noqa: BLE001 — an API that no longer exists
-            if apis == llm.LLM_API_ASSIST:
-                raise
-            api = await llm.async_get_api(self._hass, llm.LLM_API_ASSIST, context)
-        if read_only:
-            api.tools = [t for t in api.tools if t.annotations.read_only]
-        return api
+        apis, _ = self._policy()
+        # No fallback to Assist: a selected API that is gone fails closed
+        # instead of widening to a different tool set.
+        return await llm.async_get_api(self._hass, apis, context)
+
+    async def async_discover_tools(
+        self, *, context: Context, device_id: str | None = None
+    ) -> list[HassTool]:
+        """Discover tools for this authenticated turn without updating shared state."""
+        if not getattr(context, "user_id", None):
+            return []
+        policy = self._policy()
+        api = await self._api(llm_context(context=context, device_id=device_id))
+        if self._policy() != policy:
+            return []
+        _, read_only = policy
+        return [
+            tool_schema(tool, api.custom_serializer)
+            for tool in api.tools
+            if not read_only
+            or getattr(getattr(tool, "annotations", None), "read_only", False) is True
+        ]
 
     async def async_refresh_tools(self) -> bool:
         """Read the tool list again; True when it changed."""
         try:
             api = await self._api(llm_context())
-            tools = [tool_schema(t, api.custom_serializer) for t in api.tools]
+            _, read_only = self._policy()
+            tools = [
+                tool_schema(t, api.custom_serializer) for t in api.tools
+                if not read_only or getattr(getattr(t, "annotations", None), "read_only", False) is True
+            ]
         except Exception:  # noqa: BLE001 — never break setup over this
             _LOGGER.warning(
                 "AI Plugin: Home Assistant's own tools are unavailable", exc_info=True
             )
+            self._tools = []
             self.ok = False
             return False
         changed = tools != self._tools or not self.ok
@@ -188,21 +220,33 @@ class HassToolSource:
         *,
         device_id: str | None = None,
         user_id: str | None = None,
+        context: Context | None = None,
     ) -> str:
         """Call one tool. Never raises: errors come back as bracketed text,
         as they did from the MCP server."""
         llm = _llm()
-        # Home Assistant logs only which intent ran, not what it was given.
-        _LOGGER.debug(
-            "AI Plugin: Home Assistant tool %s(%s) for device %s, user %s",
-            name, json.dumps(arguments or {}, ensure_ascii=False), device_id, user_id,
-        )
+        # Only the tool name: arguments, device and user ids can hold what the
+        # user said and who/where they are.
+        _LOGGER.debug("AI Plugin: Home Assistant tool %s called", name)
         try:
-            api = await self._api(llm_context(device_id=device_id, user_id=user_id))
+            call_context = llm_context(device_id=device_id, user_id=user_id, context=context)
+            # Deny by default: a call with no authenticated user would run
+            # with no permission check at all. Never invent a user for it.
+            if not getattr(getattr(call_context, "context", None), "user_id", None):
+                return f"[Tool {name!r} denied: no authenticated user]"
+            api = await self._api(call_context)
+            _, read_only = self._policy()
+            matches = [tool for tool in api.tools if tool.name == name]
+            if len(matches) != 1 or (
+                read_only and getattr(getattr(matches[0], "annotations", None), "read_only", False) is not True
+            ):
+                return f"[Tool {name!r} denied: unavailable under current policy]"
             result = await asyncio.wait_for(
                 api.async_call_tool(llm.ToolInput(tool_name=name, tool_args=arguments or {})),
                 timeout=_CALL_TIMEOUT,
             )
+        except ActionDenied:
+            raise
         except TimeoutError:
             _LOGGER.warning("AI Plugin: tool %r timed out after %.0fs", name, _CALL_TIMEOUT)
             return (

@@ -22,6 +22,10 @@ from custom_components.ai_plugin.tools.ha_local import (
     _BRIGHTNESS_STEP_PP,
 )
 
+from .shortcut_auth import MEMBER_CTX, install_auth
+
+pytestmark = pytest.mark.usefixtures("expose_all_to_conversation")
+
 
 def _area(area_id: str, name: str, aliases: tuple[str, ...] = ()) -> SimpleNamespace:
     return SimpleNamespace(id=area_id, name=name, aliases=set(aliases))
@@ -57,6 +61,7 @@ def _make_hass(areas, entities, states: dict):
     hass.services.async_call = AsyncMock()
     hass.states = MagicMock()
     hass.states.get.side_effect = lambda eid: states.get(eid)
+    install_auth(hass)
     return hass, area_reg, ent_reg, dev_reg
 
 
@@ -138,7 +143,8 @@ async def test_brighter_steps_each_light_from_its_own_level(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="brighter", area="Wohnzimmer"
+        command="brighter", area="Wohnzimmer",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert _calls(hass) == {
@@ -158,7 +164,8 @@ async def test_dimmer_never_turns_a_light_off(patched_registries) -> None:
     patched_registries(ar_, er_, dr_)
 
     await HALocalToolRegistry(hass)._set_brightness(
-        command="dimmer", area="living room"
+        command="dimmer", area="living room",
+        context=MEMBER_CTX,
     )
     calls = _calls(hass)
     assert calls == {_BRIGHTNESS_FLOOR_PCT: ["light.low"]}
@@ -178,7 +185,8 @@ async def test_dimmer_skips_lights_already_off(patched_registries) -> None:
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="dimmer", area="living room"
+        command="dimmer", area="living room",
+        context=MEMBER_CTX,
     )
     assert _calls(hass) == {30: ["light.on"]}
     assert "already off" in out
@@ -201,14 +209,15 @@ async def test_dimmer_leaves_an_on_off_light_alone_and_says_so(
     hass, ar_, er_, dr_ = _make_hass(areas, ents, states)
     patched_registries(ar_, er_, dr_)
 
-    out = await HALocalToolRegistry(hass)._set_brightness(command="dimmer", area="bedroom")
+    out = await HALocalToolRegistry(hass)._set_brightness(command="dimmer", area="bedroom", context=MEMBER_CTX)
     assert _calls(hass) == {80: ["light.bed"]}
     assert "1 on/off only, not changed (light.night)" in out
 
     for command, level in (("brighter", None), ("set", 50)):
         hass.services.async_call.reset_mock()
         await HALocalToolRegistry(hass)._set_brightness(
-            command=command, level=level, area="bedroom"
+            command=command, level=level, area="bedroom",
+            context=MEMBER_CTX,
         )
         assert all("light.night" not in ids for ids in _calls(hass).values()), command
 
@@ -219,7 +228,7 @@ async def test_a_room_of_on_off_lights_cannot_be_dimmed(patched_registries) -> N
     hass, ar_, er_, dr_ = _make_hass(areas, ents, {"light.night": _onoff_state("on")})
     patched_registries(ar_, er_, dr_)
 
-    out = await HALocalToolRegistry(hass)._set_brightness(command="dimmer", area="hall")
+    out = await HALocalToolRegistry(hass)._set_brightness(command="dimmer", area="hall", context=MEMBER_CTX)
     assert not out.startswith("OK")
     assert "can only be switched on or off" in out
     hass.services.async_call.assert_not_awaited()
@@ -235,7 +244,8 @@ async def test_brighter_turns_an_off_light_on_at_one_step(
     patched_registries(ar_, er_, dr_)
 
     await HALocalToolRegistry(hass)._set_brightness(
-        command="brighter", area="living room"
+        command="brighter", area="living room",
+        context=MEMBER_CTX,
     )
     assert _calls(hass) == {_BRIGHTNESS_STEP_PP: ["light.off"]}
 
@@ -257,7 +267,8 @@ async def test_omitted_area_does_not_sweep_the_whole_home(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="brighter", area=None, device_id=None, allow_sweep=False
+        command="brighter", area=None, device_id=None, allow_sweep=False,
+        context=MEMBER_CTX,
     )
     assert "name a room" in out
     hass.services.async_call.assert_not_awaited()
@@ -280,7 +291,8 @@ async def test_model_chosen_all_stays_in_the_callers_room(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="brighter", area="all", device_id="sat1", allow_sweep=False
+        command="brighter", area="all", device_id="sat1", allow_sweep=False,
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert _calls(hass) == {_BRIGHTNESS_STEP_PP: ["light.bath"]}
@@ -299,7 +311,8 @@ async def test_model_chosen_all_without_a_room_is_refused(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="brighter", area="everywhere", device_id=None, allow_sweep=False
+        command="brighter", area="everywhere", device_id=None, allow_sweep=False,
+        context=MEMBER_CTX,
     )
     assert "name a room" in out
     hass.services.async_call.assert_not_awaited()
@@ -316,7 +329,8 @@ async def test_explicit_all_may_sweep(patched_registries) -> None:
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="brighter", area="all", allow_sweep=True
+        command="brighter", area="all", allow_sweep=True,
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert _calls(hass) == {70: ["light.bed", "light.lr"]}
@@ -329,7 +343,8 @@ async def test_set_requires_a_level(patched_registries) -> None:
     hass, ar_, er_, dr_ = _make_hass([_area("a1", "living room")], [], {})
     patched_registries(ar_, er_, dr_)
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="set", area="living room"
+        command="set", area="living room",
+        context=MEMBER_CTX,
     )
     assert "needs level" in out
     hass.services.async_call.assert_not_awaited()
@@ -400,7 +415,8 @@ async def test_warm_white_sets_a_temperature_and_keeps_brightness(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="set", device_id="sat1", color="warm white"
+        command="set", device_id="sat1", color="warm white",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert "warm white" in out
@@ -417,7 +433,8 @@ async def test_colour_with_a_level_sets_both(patched_registries) -> None:
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="set", level=40, area="kitchen", color="blue"
+        command="set", level=40, area="kitchen", color="blue",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert _turn_on_data(hass) == [
@@ -434,7 +451,8 @@ async def test_temperature_is_clamped_to_the_bulb(patched_registries) -> None:
     patched_registries(ar_, er_, dr_)
 
     await HALocalToolRegistry(hass)._set_brightness(
-        command="set", area="kitchen", color="candlelight"
+        command="set", area="kitchen", color="candlelight",
+        context=MEMBER_CTX,
     )
     assert _turn_on_data(hass) == [({"color_temp_kelvin": 3000}, ["light.k"])]
 
@@ -454,7 +472,8 @@ async def test_a_white_only_light_is_not_given_a_colour(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="set", area="kitchen", color="red"
+        command="set", area="kitchen", color="red",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert "1 cannot change colour (light.tw)" in out
@@ -464,7 +483,8 @@ async def test_a_white_only_light_is_not_given_a_colour(
     del states["light.rgb"]
     er_.entities.pop("light.rgb")
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="set", area="kitchen", color="red"
+        command="set", area="kitchen", color="red",
+        context=MEMBER_CTX,
     )
     assert not out.startswith("OK")
     assert "cannot change colour" in out
@@ -483,7 +503,8 @@ async def test_unknown_colour_is_refused_not_turned_white(
     patched_registries(ar_, er_, dr_)
 
     out = await HALocalToolRegistry(hass)._set_brightness(
-        command="set", area="kitchen", color="sunset glow"
+        command="set", area="kitchen", color="sunset glow",
+        context=MEMBER_CTX,
     )
     assert "unknown colour" in out
     hass.services.async_call.assert_not_awaited()
@@ -502,6 +523,7 @@ async def test_dispatcher_passes_the_colour_through(patched_registries) -> None:
     out = await reg.call_tool(
         "set_brightness", {"command": "set", "color": "warm white"},
         device_id="sat1", user_message="Make the light warm white.",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK")
     assert _turn_on_data(hass) == [

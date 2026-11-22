@@ -33,19 +33,19 @@ _CONVERSATION_ASSISTANT = "conversation"
 def is_exposed(hass: HomeAssistant, entity_id: str) -> bool:
     """True when the user exposed ``entity_id`` to the conversation agent.
 
-    Fails OPEN: on an older core without the helper, and on any registry
-    quirk that raises, the entity stays eligible. A shortcut that silently
-    stopped seeing devices would be worse than one that sees one too many.
+    Fails CLOSED: an entity whose exposure cannot be established is not
+    exposed. That covers both a core without the exposure helper (import
+    failed, so ``async_should_expose`` is ``None``) and a helper that raises.
     """
     if async_should_expose is None:
-        return True
+        return False
     try:
         return bool(async_should_expose(hass, _CONVERSATION_ASSISTANT, entity_id))
-    except Exception:  # noqa: BLE001 — never block on registry quirks
+    except Exception:  # noqa: BLE001 — unknown exposure is treated as hidden
         _LOGGER.debug(
             "AI Plugin: should_expose check failed for %s", entity_id, exc_info=True
         )
-        return True
+        return False
 
 
 # German → English area name synonyms. Helps when the user says
@@ -92,9 +92,9 @@ def _entities_in_area(hass: HomeAssistant, area_id: str) -> list[Any]:
 
     The exposure check matches HA's own intent / Assist pipeline so unexposed
     entities (e.g. voice-satellite chip sensors that share an area with the
-    real room sensors) cannot leak into shortcut answers. If the
-    exposed_entities helper is unavailable on older cores, fall back to
-    returning all area-matching entities.
+    real room sensors) cannot leak into shortcut answers. Exposure that
+    cannot be established (helper unavailable or raising) counts as not
+    exposed, so such entities are excluded.
     """
     ent_reg = er.async_get(hass)
     dev_reg = dr.async_get(hass)

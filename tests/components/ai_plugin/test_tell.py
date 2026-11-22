@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from .test_conversation import _voice_orch_with_intent  # isort: skip (stubs HA first)
+from .shortcut_auth import MEMBER_CTX, install_auth
 
 from custom_components.ai_plugin import satellite_speech
 from custom_components.ai_plugin.orchestrator import core
@@ -38,6 +39,17 @@ PEOPLE = "custom_components.ai_plugin.shortcuts.phone.people_with_phones"
 def _hass():
     hass = MagicMock()
     hass.services.async_call = AsyncMock()
+    install_auth(hass)
+    # Link person.anna to MEMBER_CTX.user_id by default so tests authorized as owner succeed
+    anna_state = SimpleNamespace(entity_id="person.anna", attributes={"user_id": MEMBER_CTX.user_id})
+    hass.states.async_all = lambda domain=None: [anna_state] if domain == "person" else []
+    entry = MagicMock()
+    entry.options = {
+        "delivery_grants": {
+            MEMBER_CTX.user_id: {"persons": ["person.anna"], "broadcast": True, "satellites": ["sat-kitchen"]}
+        }
+    }
+    hass.config_entries.async_entries = lambda domain=None: [entry]
     return hass
 
 
@@ -46,6 +58,7 @@ async def _tell(hass, sender=None, known=True, **args):
         hass, args, language="de-DE",
         resolve_person=lambda _: "person.anna" if known else None,
         sender_name=sender,
+        context=MEMBER_CTX,
     )
 
 
@@ -89,7 +102,7 @@ async def test_a_message_for_a_room_is_spoken_there() -> None:
          patch.object(satellite_speech, "async_announce", AsyncMock(return_value="spoken")) as say:
         result = await _tell(hass, area="kitchen", message="Dinner is ready")
     assert result == "Said in kitchen: Dinner is ready."
-    say.assert_awaited_once_with(hass, "sat-kitchen", "scheduled_say", "de", label="Dinner is ready")
+    say.assert_awaited_once_with(hass, "sat-kitchen", "scheduled_say", "de", label="Dinner is ready", context=MEMBER_CTX)
 
 
 async def test_a_room_without_a_satellite_says_so() -> None:
@@ -99,7 +112,7 @@ async def test_a_room_without_a_satellite_says_so() -> None:
 
 
 async def test_a_satellite_that_cannot_play_says_so() -> None:
-    with patch.object(satellite_speech, "satellite_in_area", return_value="s"), \
+    with patch.object(satellite_speech, "satellite_in_area", return_value="sat-kitchen"), \
          patch.object(satellite_speech, "async_announce", AsyncMock(return_value=None)):
         result = await _tell(_hass(), area="kitchen", message="x")
     assert result.startswith("[Not said")
@@ -132,7 +145,9 @@ def _registry(playing: tuple[str, ...], *, service: bool = True) -> HALocalToolR
         )
         for eid in players
     }
+    install_auth(hass)
     registry = HALocalToolRegistry(hass)
+    registry._is_exposed = lambda _: True
     registry._music_area = MagicMock(return_value=SimpleNamespace(name="bedroom"))
     registry._music_player_in_area = MagicMock(return_value="media_player.bedroom")
     registry._entities = entities
@@ -141,7 +156,7 @@ def _registry(playing: tuple[str, ...], *, service: bool = True) -> HALocalToolR
 
 async def _move(registry, area="bedroom"):
     with patch.object(media.er, "async_get", return_value=SimpleNamespace(entities=registry._entities)):
-        return await registry.move_music(area)
+        return await registry.move_music(area, context=MEMBER_CTX)
 
 
 async def test_the_music_moves_to_the_room() -> None:
@@ -253,7 +268,7 @@ async def test_the_orchestrator_reaches_both_tools() -> None:
     orch._ha_local.tool_names = set()
     orch._ha_local.move_music = AsyncMock(return_value="OK — moved")
     assert await orch._dispatch_tool("move_music", {"area": "bedroom"}, None, device_id="s") == "OK — moved"
-    orch._ha_local.move_music.assert_awaited_once_with("bedroom", "s")
+    orch._ha_local.move_music.assert_awaited_once_with("bedroom", "s", context=None)
     tell = AsyncMock(return_value="Sent")
     with patch.object(core, "async_tell", tell), patch.object(core, "person_for_user", return_value=None):
         assert await orch._dispatch_tool("tell", {"message": "x", "person": "A"}, None) == "Sent"
@@ -341,19 +356,19 @@ async def _dispatch_move(orch, area: str, message: str, room_id: str | None) -> 
 async def test_here_means_the_room_of_the_satellite_whatever_the_model_sent() -> None:
     orch = _moving_orch()
     await _dispatch_move(orch, "living room", "Move the music in the bathroom to this room.", "kuche")
-    orch._ha_local.move_music.assert_awaited_once_with("Küche", "s")
+    orch._ha_local.move_music.assert_awaited_once_with("Küche", "s", context=None)
 
 
 async def test_a_room_named_as_the_destination_stays() -> None:
     orch = _moving_orch()
     await _dispatch_move(orch, "bedroom", "Move the music to the bedroom.", "kuche")
-    orch._ha_local.move_music.assert_awaited_once_with("bedroom", "s")
+    orch._ha_local.move_music.assert_awaited_once_with("bedroom", "s", context=None)
 
 
 async def test_a_satellite_without_a_room_keeps_the_room_sent() -> None:
     orch = _moving_orch()
     await _dispatch_move(orch, "bedroom", "Move the music here.", None)
-    orch._ha_local.move_music.assert_awaited_once_with("bedroom", "s")
+    orch._ha_local.move_music.assert_awaited_once_with("bedroom", "s", context=None)
 
 
 async def test_a_playing_group_moves_rather_than_its_member() -> None:
@@ -372,6 +387,31 @@ async def test_a_playing_group_moves_rather_than_its_member() -> None:
     assert "from media_player.wohnzimmer to" in result
     call = registry._hass.services.async_call.await_args
     assert call.kwargs["service_data"]["source_player"] == "media_player.wohnzimmer"
+
+
+async def test_a_group_as_the_destination_is_denied() -> None:
+    """Only the destination receives the call, so it must be a leaf."""
+    registry = _registry(("media_player.kitchen",))
+    registry._entities = {
+        eid: SimpleNamespace(platform="music_assistant")
+        for eid in ("media_player.kitchen", "media_player.bedroom")
+    }
+    states = {
+        "media_player.kitchen": SimpleNamespace(state="playing", attributes={"mass_player_type": "player"}),
+        "media_player.bedroom": SimpleNamespace(state="idle", attributes={"mass_player_type": "group"}),
+    }
+    registry._hass.states.get = states.get
+    result = await _move(registry)
+    assert result.startswith("[Action denied")
+    registry._hass.services.async_call.assert_not_awaited()
+
+
+async def test_an_unexposed_source_group_is_denied() -> None:
+    registry = _registry(("media_player.kitchen",))
+    registry._is_exposed = lambda eid: eid != "media_player.kitchen"
+    result = await _move(registry)
+    assert result.startswith("[Action denied")
+    registry._hass.services.async_call.assert_not_awaited()
 
 
 # ── a reply claiming something was done ──────────────────────────────────────
@@ -528,19 +568,20 @@ async def test_with_nothing_playing_the_model_answers() -> None:
 
 
 async def test_a_broadcast_is_spoken_by_every_other_satellite() -> None:
+    hass = _hass()
     with patch.object(
         satellite_speech, "announcing_satellites", return_value=["bath", "kitchen"]
     ) as found, patch.object(
         satellite_speech, "async_announce", AsyncMock(return_value="spoken")
     ) as say:
         result = await async_broadcast(
-            MagicMock(), {"message": "Where are you?"}, language="en-US", device_id="living"
+            hass, {"message": "Where are you?"}, language="en-US", device_id="living", context=MEMBER_CTX
         )
     assert result == "Said in every other room: Where are you?"
     assert found.call_args.kwargs == {"besides": "living"}
     assert [c.args[1] for c in say.await_args_list] == ["bath", "kitchen"]
     assert say.await_args_list[0].args[2:] == ("scheduled_say", "en")
-    assert say.await_args_list[0].kwargs == {"label": "Where are you?"}
+    assert say.await_args_list[0].kwargs == {"label": "Where are you?", "context": MEMBER_CTX}
 
 
 @pytest.mark.parametrize(
@@ -552,9 +593,10 @@ async def test_a_broadcast_is_spoken_by_every_other_satellite() -> None:
     ],
 )
 async def test_a_broadcast_says_what_did_not_reach_anyone(devices, spoken, start) -> None:
+    hass = _hass()
     with patch.object(satellite_speech, "announcing_satellites", return_value=devices), \
          patch.object(satellite_speech, "async_announce", AsyncMock(side_effect=spoken)):
-        result = await async_broadcast(MagicMock(), {"message": "x"}, language="en")
+        result = await async_broadcast(hass, {"message": "x"}, language="en", context=MEMBER_CTX)
     assert result.startswith(start)
 
 
@@ -596,7 +638,7 @@ async def test_the_orchestrator_answers_a_broadcast_itself_and_confirms_it_aloud
         )
     assert result == "Said in every other room: x"
     broadcast.assert_awaited_once_with(
-        orch._hass, {"message": "x"}, language="en", device_id="living"
+        orch._hass, {"message": "x"}, language="en", device_id="living", context=None
     )
     orch._mcp.call_tool.assert_not_called()
     msgs = [{"role": "assistant", "tool_calls": [{"function": {"name": "HassBroadcast"}}]}]
@@ -667,7 +709,7 @@ async def test_the_answer_to_what_to_announce_is_announced() -> None:
     assert first == L.template("broadcast_what", "en")
     assert second == L.template("broadcast_sent", "en")
     send.assert_awaited_once_with(
-        orch._hass, {"message": "I'm here."}, language="en", device_id="bedroom"
+        orch._hass, {"message": "I'm here."}, language="en", device_id="bedroom", context=None
     )
     orch._provider.async_chat.assert_not_awaited()
 
@@ -757,7 +799,7 @@ async def test_the_answer_to_the_models_own_question_is_announced() -> None:
         reply = await orch.async_process("Hello.", "conv-j", "en", device_id="bedroom")
     assert reply == L.template("broadcast_sent", "en")
     send.assert_awaited_once_with(
-        orch._hass, {"message": "Hello."}, language="en", device_id="bedroom"
+        orch._hass, {"message": "Hello."}, language="en", device_id="bedroom", context=None
     )
 
 

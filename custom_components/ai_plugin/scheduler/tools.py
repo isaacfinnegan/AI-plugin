@@ -255,6 +255,8 @@ async def _async_add(
     scheduler, hass, name, arguments, device_id, user_id, person_id, language, user_message,
     resolve_person,
 ) -> str:
+    if name == "schedule_action":
+        return "[Not scheduled: scheduled actions are unavailable until authorization is supported.]"
     lang = language.split("-")[0].lower()
     # "Wake me." got an alarm for 06:00 tomorrow that nobody asked for
     # (2026-11-03): the model fills in a time rather than asking.
@@ -287,13 +289,6 @@ async def _async_add(
         "repeat": repeat,
         "clock": due.strftime("%H:%M") if repeat else None,
     }
-    if name == "schedule_action":
-        command = strip_later_time(arguments.get("command") or "", lang)
-        if not command:
-            return "[Not scheduled: 'command' must say what to do, without the time.]"
-        await scheduler.async_add(KIND_COMMAND, due, text=command, device_id=device_id, **fields)
-        return f"Scheduled for {when}: {command}."
-
     target = device_id
     room = str(arguments.get("area") or "").strip()
     if room:

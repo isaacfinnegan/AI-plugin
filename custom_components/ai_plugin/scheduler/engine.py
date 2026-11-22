@@ -175,6 +175,8 @@ class Scheduler:
         return remove
 
     async def async_add(self, kind: str, due: datetime, **fields) -> Job:
+        if kind == KIND_COMMAND:
+            raise ValueError("Scheduled actions are unavailable until authorization is supported")
         job = Job(id=uuid.uuid4().hex[:8], kind=kind, due=due, **fields)
         self._jobs.append(job)
         await self._async_save()
@@ -350,22 +352,6 @@ class Scheduler:
     # ── commands ────────────────────────────────────────────────────────
 
     async def _async_run_command(self, job: Job) -> None:
-        if self._runner is None:
-            _LOGGER.warning("AI Plugin scheduler: no runner for command %r", job.text)
-            return
-        try:
-            reply = await self._runner(job)
-        except Exception:  # noqa: BLE001
-            _LOGGER.exception("AI Plugin scheduler: command %r failed", job.text)
-            reply = L.template("scheduled_failed", job.lang, label=job.text)
-        # A light switching is its own confirmation and comes back empty; what
-        # has words (a failure, a set-point) is said where it was asked for.
-        if not (reply or "").strip():
-            return
-        spoken = None
-        if job.device_id:
-            spoken = await satellite_speech.async_announce(
-                self._hass, job.device_id, "scheduled_say", job.lang, label=reply
-            )
-        if spoken is None and not await self._async_tell_phone(job, reply):
-            await self._async_leave_notice(job, reply)
+        # Persisted user IDs are not a fresh authorization grant. Legacy
+        # free-form commands cannot safely be replayed as an authenticated turn.
+        _LOGGER.warning("AI Plugin scheduler: skipped an unauthorized legacy scheduled action")

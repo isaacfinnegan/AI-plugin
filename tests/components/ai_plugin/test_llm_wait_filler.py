@@ -80,13 +80,14 @@ async def test_filler_is_one_transient_event_not_history_or_model_input(hass) ->
     assert [event[1] for event in events] == [
         {
             "role": "assistant",
-            "content": "One moment while I check that. ".ljust(61),
+            "content": ("Okay, one moment. ".ljust(61) + "\n\n"),
         },
     ]
     filler = events[0][1]
     assert filler["role"] == "assistant"
-    assert filler["content"].startswith("One moment while I check that.")
-    assert len(filler["content"]) == 61
+    assert filler["content"].startswith("Okay, one moment.")
+    assert len(filler["content"]) > 60
+    assert filler["content"].endswith("\n\n")
     assert chat_log.content == [{"role": "assistant", "content": "The answer."}]
     assert chat_log.deltas == ["The answer."]
     # Although transient to ChatLog/model history, the audible filler is an
@@ -95,10 +96,10 @@ async def test_filler_is_one_transient_event_not_history_or_model_input(hass) ->
     assert entity._recent_replies_for("satellite-device") == [
         filler["content"], "The answer."
     ]
-    # This is enough text for the normal self-echo matcher, so a re-heard
-    # filler is dropped before it can become a command.
+    # The short filler is below the normal self-echo matcher's threshold, so a
+    # re-heard filler is not dropped by it (accepted risk; monitor live).
     from custom_components.ai_plugin.conversation import _is_self_echo
-    assert _is_self_echo(filler["content"], entity._recent_replies_for("satellite-device"))
+    assert not _is_self_echo(filler["content"], entity._recent_replies_for("satellite-device"))
     kwargs = orch.async_process.await_args.kwargs
     assert kwargs["on_delta"] is not None
     assert kwargs["on_llm_start"] is not None
@@ -149,13 +150,13 @@ async def test_pipeline_listener_gets_filler_then_final_stream_ends(hass) -> Non
     assert [
         event["content"] for event in chat_log.pipeline_events if "content" in event
     ] == [
-        "One moment while I check that. ".ljust(61),
+        ("Okay, one moment. ".ljust(61) + "\n\n"),
         "The final answer.",
     ]
     assert chat_log.stream_finished is True
     assert chat_log.content == [{"role": "assistant", "content": "The final answer."}]
     assert entity._recent_replies_for("satellite-device") == [
-        "One moment while I check that. ".ljust(61), "The final answer."
+        ("Okay, one moment. ".ljust(61) + "\n\n"), "The final answer."
     ]
 
 
@@ -225,7 +226,7 @@ async def test_buffered_provider_error_reaches_the_same_tts_stream(hass) -> None
     error = result.response.speech["plain"]["speech"]
     assert "provider unavailable" in error
     assert [event.get("content") for event in chat_log.pipeline_events if "content" in event] == [
-        "One moment while I check that. ".ljust(61),
+        ("Okay, one moment. ".ljust(61) + "\n\n"),
         error,
     ]
     assert chat_log.content == [{"role": "assistant", "content": error}]
@@ -253,7 +254,7 @@ async def test_streaming_provider_final_is_not_duplicated_after_filler(hass) -> 
     assert chat_log.deltas == ["The streamed answer."]
     assert chat_log.content == [{"role": "assistant", "content": "The streamed answer."}]
     assert [event["content"] for event in events] == [
-        "One moment while I check that. ".ljust(61),
+        ("Okay, one moment. ".ljust(61) + "\n\n"),
     ]
 
 

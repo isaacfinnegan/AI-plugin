@@ -11,6 +11,7 @@ import pytest
 
 from .test_conversation import _baseline_orch  # noqa: F401  # isort: skip (stubs HA first)
 
+from custom_components.ai_plugin.ha_policy import DEFAULT, POLICY_KEY
 from custom_components.ai_plugin.tools import ha_llm
 from custom_components.ai_plugin.tools.ha_llm import HassToolSource
 from custom_components.ai_plugin.tools.mcp_client import (
@@ -69,10 +70,11 @@ def _fake_llm(tools, result=None, raises=None):
     return fake, seen
 
 
-def _source(fake, mcp_entries=()):
+def _source(fake, entry=None):
     hass = MagicMock()
-    hass.config_entries.async_entries = MagicMock(return_value=list(mcp_entries))
-    return HassToolSource(hass)
+    if entry is None:
+        entry = SimpleNamespace(options={POLICY_KEY: dict(DEFAULT)})
+    return HassToolSource(hass, entry)
 
 
 @pytest.fixture
@@ -123,16 +125,16 @@ async def test_a_call_knows_the_satellite_and_the_person(plain_openapi) -> None:
 async def test_results_read_as_they_did_from_the_mcp_server(plain_openapi, result, raises, expected) -> None:
     fake, _ = _fake_llm([_Tool("HassTurnOn")], result=result, raises=raises)
     with patch.object(ha_llm, "_llm", lambda: fake):
-        assert await _source(fake).call_tool("HassTurnOn", {}) == expected
+        assert await _source(fake).call_tool("HassTurnOn", {}, user_id="u1") == expected
 
 
-async def test_the_mcp_server_entrys_apis_and_read_only_are_kept(plain_openapi) -> None:
-    entry = SimpleNamespace(data={"llm_hass_api": ["assist", "other"], "read_only": True}, options={})
+async def test_entry_policy_selects_assist_and_filters_read_only_tools(plain_openapi) -> None:
+    entry = SimpleNamespace(options={POLICY_KEY: {**DEFAULT, "read_only": True}})
     fake, seen = _fake_llm([_Tool("HassTurnOn"), _Tool("GetLiveContext", read_only=True)])
     with patch.object(ha_llm, "_llm", lambda: fake):
-        source = _source(fake, [entry])
+        source = _source(fake, entry)
         await source.async_refresh_tools()
-    assert seen["apis"] == [["assist", "other"]]
+    assert seen["apis"] == ["assist"]
     assert [t.name for t in source.tools] == ["GetLiveContext"]
 
 
@@ -184,15 +186,15 @@ def test_the_built_in_tools_take_the_mcp_servers_place() -> None:
     assert reg._servers[0] is builtin and len(reg._servers) == 2
 
 
-async def test_if_the_built_in_tools_fail_the_configured_server_is_used() -> None:
+async def test_if_the_built_in_tools_fail_no_privileged_fallback_is_started() -> None:
     builtin = _builtin(ok=False)
     reg = MCPToolRegistry(
         [{"transport": "http", "url": "http://localhost:8123/api/mcp"}], builtin=builtin, own_hosts=OWN
     )
-    with patch.object(_MCPServerConnection, "async_start", AsyncMock()):
+    with patch.object(_MCPServerConnection, "async_start", AsyncMock()) as start:
         await reg.async_setup()
-    assert builtin not in reg._servers
-    assert isinstance(reg._servers[0], _MCPServerConnection)
+    assert reg._servers == [builtin]
+    start.assert_not_awaited()
 
 
 async def test_calls_route_to_the_built_in_tools_with_the_satellite() -> None:
@@ -202,7 +204,7 @@ async def test_calls_route_to_the_built_in_tools_with_the_satellite() -> None:
     assert reg.is_home_assistant_tool("HassTurnOn")
     assert [s["function"]["name"] for s in reg.get_tool_schemas()] == ["HassTurnOn"]
     assert await reg.call_tool("HassTurnOn", {"name": "x"}, device_id="sat1", user_id="u1") == "done"
-    builtin.call_tool.assert_awaited_once_with("HassTurnOn", {"name": "x"}, device_id="sat1", user_id="u1")
+    builtin.call_tool.assert_awaited_once_with("HassTurnOn", {"name": "x"}, device_id="sat1", user_id="u1", context=None)
 
 
 async def test_the_dispatch_passes_the_satellite_and_person() -> None:
@@ -213,7 +215,7 @@ async def test_the_dispatch_passes_the_satellite_and_person() -> None:
     orch._hass = None
     await orch._dispatch_tool("HassTurnOn", {"name": "Lamp"}, "u1", device_id="sat1")
     orch._mcp.call_tool.assert_awaited_once_with(
-        "HassTurnOn", {"name": "Lamp"}, device_id="sat1", user_id="u1"
+        "HassTurnOn", {"name": "Lamp"}, device_id="sat1", user_id="u1", context=None
     )
 
 

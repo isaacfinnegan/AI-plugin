@@ -258,7 +258,7 @@ async def test_registry_call_tool_routes_to_correct_server() -> None:
 
     result = await registry.call_tool("get_time", {})
     assert result == "12:00"
-    conn.call_tool.assert_awaited_once_with("get_time", {}, device_id=None, user_id=None)
+    conn.call_tool.assert_awaited_once_with("get_time", {}, device_id=None, user_id=None, context=None)
 
 
 async def test_registry_call_unknown_tool_returns_error() -> None:
@@ -703,10 +703,10 @@ async def test_namespaced_tools_are_shown_bare_and_called_by_real_name() -> None
     assert names == ["HassTurnOn", "HassListAddItem", "get_time"]
 
     await registry.call_tool("HassListAddItem", {"item": "butter"})
-    conn.call_tool.assert_awaited_once_with("todo__HassListAddItem", {"item": "butter"}, device_id=None, user_id=None)
+    conn.call_tool.assert_awaited_once_with("todo__HassListAddItem", {"item": "butter"}, device_id=None, user_id=None, context=None)
     # The real name still routes.
     await registry.call_tool("intent__HassTurnOn", {})
-    conn.call_tool.assert_awaited_with("intent__HassTurnOn", {}, device_id=None, user_id=None)
+    conn.call_tool.assert_awaited_with("intent__HassTurnOn", {}, device_id=None, user_id=None, context=None)
 
 
 async def test_clashing_bare_names_keep_their_namespace() -> None:
@@ -739,9 +739,10 @@ async def test_refresh_picks_up_tools_added_after_connect() -> None:
     await registry.async_refresh_tools()
 
     names = [s["function"]["name"] for s in registry.get_tool_schemas()]
-    assert "HassListAddItem" in names
-    assert await registry.call_tool("HassListAddItem", {}) == "added"
-    session.call_tool.assert_awaited_once_with("todo__HassListAddItem", {})
+    assert "HassListAddItem" not in names
+    assert "HassTurnOn" not in names
+    assert "denied" in await registry.call_tool("HassListAddItem", {})
+    session.call_tool.assert_not_awaited()
 
 
 async def test_refresh_skips_servers_that_are_not_connected() -> None:

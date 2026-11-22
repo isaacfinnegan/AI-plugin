@@ -14,6 +14,8 @@ import pytest
 from custom_components.ai_plugin import shortcuts
 from custom_components.ai_plugin.shortcuts import async_try_action_shortcut
 
+from .shortcut_auth import MEMBER_CTX, install_auth
+
 
 # ── stubs ─────────────────────────────────────────────────────────────────────
 
@@ -34,9 +36,10 @@ def _make_hass(entities, devices=None):
     dev_reg.async_get.side_effect = lambda did: dev_map.get(did)
     hass._regs = (ent_reg, dev_reg)
     hass.states = MagicMock()
-    hass.states.get.return_value = None  # resolve by registry name/alias only
+    hass.states.get.return_value = SimpleNamespace(state="off", attributes={})  # a leaf entity; names come from the registry
     hass.services = MagicMock()
     hass.services.async_call = AsyncMock()
+    install_auth(hass)
     return hass, ent_reg, dev_reg
 
 
@@ -97,7 +100,7 @@ LAMP = lambda: _entity("light.lamp", name="Lamp", aliases=("Lampe", "lámpara", 
 async def test_action_resolves_and_dispatches(patched, msg, lang, expect_service, expect_eid):
     hass, ent_reg, dev_reg = _make_hass([TV(), LAMP()])
     patched(hass, ent_reg, dev_reg)
-    result = await async_try_action_shortcut(hass, msg, lang=lang)
+    result = await async_try_action_shortcut(hass, msg, lang=lang, context=MEMBER_CTX)
     assert result == (True, ""), f"{msg!r} ({lang}) should be handled silently"
     domain, service, eid = _last_call(hass)
     assert domain == "homeassistant"
@@ -121,7 +124,7 @@ async def test_action_resolves_and_dispatches(patched, msg, lang, expect_service
 async def test_action_misses_fall_through(patched, msg, lang):
     hass, ent_reg, dev_reg = _make_hass([TV(), LAMP()])
     patched(hass, ent_reg, dev_reg)
-    result = await async_try_action_shortcut(hass, msg, lang=lang)
+    result = await async_try_action_shortcut(hass, msg, lang=lang, context=MEMBER_CTX)
     assert result is None
     hass.services.async_call.assert_not_awaited()
 
@@ -135,7 +138,7 @@ async def test_ambiguous_without_caller_area_falls_through(patched):
     ]
     hass, ent_reg, dev_reg = _make_hass(ents)
     patched(hass, ent_reg, dev_reg)
-    result = await async_try_action_shortcut(hass, "turn on the lamp", lang="en")
+    result = await async_try_action_shortcut(hass, "turn on the lamp", lang="en", context=MEMBER_CTX)
     assert result is None
     hass.services.async_call.assert_not_awaited()
 
@@ -150,7 +153,7 @@ async def test_caller_area_breaks_ambiguity(patched):
     devices = [SimpleNamespace(id="sat1", area_id="kitchen")]
     hass, ent_reg, dev_reg = _make_hass(ents, devices)
     patched(hass, ent_reg, dev_reg)
-    result = await async_try_action_shortcut(hass, "turn on the lamp", lang="en", device_id="sat1")
+    result = await async_try_action_shortcut(hass, "turn on the lamp", lang="en", device_id="sat1", context=MEMBER_CTX)
     assert result == (True, "")
     _, service, eid = _last_call(hass)
     assert service == "turn_on"
@@ -164,7 +167,7 @@ async def test_unexposed_entity_not_actuated(monkeypatch):
     monkeypatch.setattr(shortcuts.registry.er, "async_get", lambda h: ent_reg)
     monkeypatch.setattr(shortcuts.registry.dr, "async_get", lambda h: dev_reg)
     monkeypatch.setattr(shortcuts.registry, "async_should_expose", lambda h, a, e: False)
-    result = await async_try_action_shortcut(hass, "switch TV on", lang="en")
+    result = await async_try_action_shortcut(hass, "switch TV on", lang="en", context=MEMBER_CTX)
     assert result is None
     hass.services.async_call.assert_not_awaited()
 
@@ -178,7 +181,7 @@ async def test_non_string_registry_name_does_not_crash(patched):
     ents = [_entity("light.weird", name=_Computed()), TV()]
     hass, ent_reg, dev_reg = _make_hass(ents)
     patched(hass, ent_reg, dev_reg)
-    result = await async_try_action_shortcut(hass, "switch TV on", lang="en")
+    result = await async_try_action_shortcut(hass, "switch TV on", lang="en", context=MEMBER_CTX)
     assert result == (True, "")
     _, service, eid = _last_call(hass)
     assert service == "turn_on" and eid == "switch.tv"
@@ -194,7 +197,7 @@ async def test_cover_open_named(patched) -> None:
     )
     patched(hass, ent_reg, dev_reg)
 
-    result = await async_try_action_shortcut(hass, "open the blinds", lang="en")
+    result = await async_try_action_shortcut(hass, "open the blinds", lang="en", context=MEMBER_CTX)
 
     assert result == (True, "")
     domain, service, eid = _last_call(hass)
@@ -206,7 +209,7 @@ async def test_cover_close_de(patched) -> None:
     patched(hass, ent_reg, dev_reg)
 
     result = await async_try_action_shortcut(
-        hass, "Mach den Rollladen zu", lang="de"
+        hass, "Mach den Rollladen zu", lang="de", context=MEMBER_CTX,
     )
 
     assert result == (True, "")
@@ -219,7 +222,7 @@ async def test_cover_verbs_never_actuate_non_cover(patched) -> None:
     hass, ent_reg, dev_reg = _make_hass([_entity("light.spotify", name="Spotify")])
     patched(hass, ent_reg, dev_reg)
 
-    result = await async_try_action_shortcut(hass, "open spotify", lang="en")
+    result = await async_try_action_shortcut(hass, "open spotify", lang="en", context=MEMBER_CTX)
 
     assert result is None
     hass.services.async_call.assert_not_awaited()
@@ -229,7 +232,7 @@ async def test_on_off_still_works_after_refactor(patched) -> None:
     hass, ent_reg, dev_reg = _make_hass([_entity("light.mood", name="Mood Light")])
     patched(hass, ent_reg, dev_reg)
 
-    result = await async_try_action_shortcut(hass, "turn on the mood light", lang="en")
+    result = await async_try_action_shortcut(hass, "turn on the mood light", lang="en", context=MEMBER_CTX)
 
     assert result == (True, "")
     domain, service, eid = _last_call(hass)
@@ -240,14 +243,14 @@ async def test_a_fragment_of_a_name_falls_through(patched):
     """2026-11-03: "Turn the back on." turned on "Backup Lamp" in another room."""
     hass, ent_reg, dev_reg = _make_hass([_entity("light.backup_lamp", name="Backup Lamp")])
     patched(hass, ent_reg, dev_reg)
-    assert await async_try_action_shortcut(hass, "Turn the back on.", lang="en") is None
+    assert await async_try_action_shortcut(hass, "Turn the back on.", lang="en", context=MEMBER_CTX) is None
     hass.services.async_call.assert_not_awaited()
 
 
 async def test_a_whole_word_of_a_name_still_matches(patched):
     hass, ent_reg, dev_reg = _make_hass([_entity("light.reading", name="Reading Lamp")])
     patched(hass, ent_reg, dev_reg)
-    handled = await async_try_action_shortcut(hass, "Turn on reading.", lang="en")
+    handled = await async_try_action_shortcut(hass, "Turn on reading.", lang="en", context=MEMBER_CTX)
     assert handled is not None
     assert _last_call(hass) is not None
 
@@ -260,7 +263,7 @@ async def test_a_word_shared_with_fragments_stays_ambiguous(patched):
         _entity("light.floor_2", name="Stehlampe 2"),
     ])
     patched(hass, ent_reg, dev_reg)
-    assert await async_try_action_shortcut(hass, "Schalte Lampe ein", lang="de") is None
+    assert await async_try_action_shortcut(hass, "Schalte Lampe ein", lang="de", context=MEMBER_CTX) is None
     hass.services.async_call.assert_not_awaited()
 
 

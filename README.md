@@ -473,3 +473,17 @@ The optional voice-recognition model in [`voice_model/`](voice_model/) is NVIDIA
 Apache License 2.0, not PolyForm; see [voice_model/README.md](voice_model/README.md).
 
 Release history is in [CHANGELOG.md](CHANGELOG.md).
+
+### Assist history (administrators)
+
+The **Assist history** sidebar shows recent turns for each loaded AI Plugin
+integration, including released streaming text, the final answer and sanitized
+processing events. Only Home Assistant administrators can use the panel or its
+WebSocket commands. Prompts and answers may contain sensitive information: they
+remain in server memory until cleared, evicted, the integration unloads or Home
+Assistant restarts. Each entry retains at most 32 conversations, 16 turns per
+conversation and 64 events per turn; each text field is limited to 4096 UTF-8
+bytes. Clear history in the panel after selecting an integration. Clearing does
+not delete model conversation memory, diary notes, HA chat logs, recorder data
+or system logs. Provider/tool diagnostic events do not include arguments,
+results or exception messages.

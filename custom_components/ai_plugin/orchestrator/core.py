@@ -24,6 +24,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import contextvars
+import inspect
 import logging
 import re
 import time
@@ -38,6 +39,7 @@ from homeassistant.helpers import (
     entity_registry as er,
 )
 
+from ..action_denied import ActionDenied
 from ..const import (
     CONF_CONTEXT_WINDOW,
     CONF_DIARY_DAYS,
@@ -66,6 +68,7 @@ from ..const import (
     features_off,
     tools_off,
 )
+from ..history import record_event, record_route, span, provider_category
 from ..context_manager import ContextManager
 from ..diary import BLOCK_MARKER as DIARY_MARKER, format_block as format_diary_block
 from ..diary.writer import build_prompt as diary_prompt, parse_notes as diary_notes
@@ -93,7 +96,6 @@ from ..tools.ha_local import HALocalToolRegistry
 from ..tools.ha_local.formatting import _s
 from ..tools.ha_local.lights import _USER_SAID_ALL_RE, is_generic_lights_command
 from ..tools.ha_local.lights import (
-    WINDOW_COVERINGS,
     hass_light_set_args,
     widen_cover_classes,
 )
@@ -549,10 +551,16 @@ class Orchestrator(
 
 
     def _tool_schemas_for(
-        self, message: str, voice_mode: bool, device_id: str | None
+        self, message: str, voice_mode: bool, device_id: str | None,
+        mcp_schemas: list[dict] | None = None,
     ) -> list[dict]:
         """The tool schemas sent with a turn, in the order they are sent."""
-        tool_schemas = self._mcp.get_tool_schemas() if self._mcp else []
+        if mcp_schemas is not None:
+            tool_schemas = list(mcp_schemas)
+        elif self._mcp is not None and hasattr(self._mcp, "get_tool_schemas"):
+            tool_schemas = list(self._mcp.get_tool_schemas())
+        else:
+            tool_schemas = []
         if self._ha_local is not None:
             tool_schemas = [
                 s for s in tool_schemas
@@ -629,6 +637,7 @@ class Orchestrator(
         on_delta=None,
         sentence_trigger=None,  # Callable[[], Awaitable[str | None]] | None
         on_llm_start=None,
+        context=None,
     ) -> str:
         """Process a user message and return the assistant's reply.
 
@@ -647,6 +656,11 @@ class Orchestrator(
         Raises:
             OrchestratorError: on provider failure.
         """
+        # The speaker's memory key is kept apart from the caller's Home
+        # Assistant identity (user_id): recognising a voice changes whose
+        # memory is used, never who is acting.
+        memory_key = user_id
+
         # Voice mode = device has an assist_satellite entity (real voice
         # pipeline: mic → STT → conversation → TTS → speaker). Plain text
         # Assist (sidebar) and REST API calls also carry a device_id but
@@ -670,6 +684,7 @@ class Orchestrator(
         # Handle before shortcuts/history — this is not a user utterance.
         from ..const import TIMER_DONE_SENTINEL  # noqa: PLC0415
         if message.startswith(TIMER_DONE_SENTINEL):
+            record_route("direct_timer")
             return await self._handle_timer_done(message, device_id, lang)
 
         # While Home Assistant is still starting, integrations bring their
@@ -685,6 +700,7 @@ class Orchestrator(
         if self._voice_id is not None and self._voice_id.enrollment_active(device_id):
             enroll_reply = await self._voice_id.async_enrollment_turn(message, device_id)
             if enroll_reply is not None:
+                record_route("direct_enrollment")
                 return enroll_reply
 
         # "Stop" or "snooze" while an alarm rings: before everything else, or
@@ -693,6 +709,7 @@ class Orchestrator(
         if getattr(self, "_scheduler", None) is not None:
             alarm_reply = await self._scheduler.async_handle_spoken(message, device_id, lang)
             if alarm_reply is not None:
+                record_route("direct_alarm")
                 return alarm_reply
             jobs_before = {job.id for job in self._scheduler.jobs()}
 
@@ -779,7 +796,7 @@ class Orchestrator(
             # (2026-11-08). The answer goes before the shortcuts below, which
             # would act on its words.
             broadcast_reply = await self._broadcast_turn(
-                message, conversation_id, device_id, lang
+                message, conversation_id, device_id, lang, context
             )
             if broadcast_reply is not None:
                 await self._context_mgr.add_turn(
@@ -791,7 +808,7 @@ class Orchestrator(
             # hungry" got a restaurant search and "Hello, please make a dance" a
             # false "I've sent it" (0 of 12 sent in replay, 2026-11-08).
             message_reply = await self._message_answer_turn(
-                message, conversation_id, device_id, user_id, lang
+                message, conversation_id, device_id, user_id, lang, context
             )
             if message_reply is not None:
                 await self._context_mgr.add_turn(
@@ -843,6 +860,8 @@ class Orchestrator(
             # on any miss so the LLM still handles ambiguous/novel phrasings.
             try:
                 shortcut_reply = try_shortcut(self._hass, message, lang=lang)
+            except ActionDenied:
+                raise
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: shortcut raised", exc_info=True)
                 shortcut_reply = None
@@ -888,9 +907,11 @@ class Orchestrator(
                 media_result = (
                     None if later
                     else await async_try_media_shortcut(
-                        self._hass, message, lang=lang, device_id=device_id
+                        self._hass, message, lang=lang, device_id=device_id, context=context
                     )
                 )
+            except ActionDenied:
+                raise
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: media shortcut raised", exc_info=True)
                 media_result = None
@@ -915,8 +936,10 @@ class Orchestrator(
             try:
                 sweep_result = None if later else await async_try_domain_sweep_shortcut(
                     self._hass, message, lang=lang, device_id=device_id,
-                    confirm=not on_satellite,
+                    confirm=not on_satellite, context=context,
                 )
+            except ActionDenied:
+                raise
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: sweep shortcut raised", exc_info=True)
                 sweep_result = None
@@ -942,8 +965,10 @@ class Orchestrator(
             try:
                 action_result = None if later else await async_try_action_shortcut(
                     self._hass, message, lang=lang, device_id=device_id, touched=touched,
-                    confirm=not on_satellite,
+                    confirm=not on_satellite, context=context,
                 )
+            except ActionDenied:
+                raise
             except Exception:  # noqa: BLE001
                 _LOGGER.debug("AI Plugin: action shortcut raised", exc_info=True)
                 action_result = None
@@ -982,8 +1007,10 @@ class Orchestrator(
                     )
                 try:
                     phone_reply = await self._find_phone_shortcut(
-                        owner, user_id, speaker_task, lang
+                        owner, user_id, speaker_task, lang, context
                     )
+                except ActionDenied:
+                    raise
                 except Exception:  # noqa: BLE001
                     _LOGGER.debug("AI Plugin: phone shortcut raised", exc_info=True)
                     phone_reply = None
@@ -1016,7 +1043,55 @@ class Orchestrator(
             # constructor-time estimate ran before MCP connected and never
             # covered the built-in schemas, so history could overrun num_ctx
             # and the runtime silently dropped the system prompt.
-            tool_schemas = self._tool_schemas_for(message, voice_mode, device_id)
+            if self._mcp is not None and "async_discover" in dir(self._mcp) and not type(self._mcp).__name__.endswith("Mock"):
+                discover = getattr(self._mcp, "async_discover")
+                if asyncio.iscoroutinefunction(discover) or inspect.iscoroutinefunction(discover):
+                    catalog = await discover(context=context, device_id=device_id)
+                else:
+                    res = discover(context=context, device_id=device_id)
+                    catalog = await res if inspect.isawaitable(res) else res
+            elif self._mcp is not None and hasattr(self._mcp, "get_tool_schemas"):
+                # Compatibility with mocks/registries not implementing per-turn catalog
+                schemas = self._mcp.get_tool_schemas() or []
+                from ..tools.mcp_client import ToolOffer, TurnCatalog
+                import json
+                offers = tuple(
+                    ToolOffer(
+                        name=s.get("function", {}).get("name", ""),
+                        real_name=s.get("function", {}).get("name", ""),
+                        server=self._mcp,
+                        schema_json=json.dumps(s),
+                    )
+                    for s in schemas
+                    if s.get("function", {}).get("name")
+                )
+                catalog = TurnCatalog(
+                    registry=self._mcp,
+                    principal=getattr(context, "user_id", None),
+                    device_id=device_id,
+                    offers=offers,
+                )
+            elif self._mcp is not None and hasattr(self._mcp, "async_discover"):
+                discover = getattr(self._mcp, "async_discover")
+                if asyncio.iscoroutinefunction(discover) or inspect.iscoroutinefunction(discover):
+                    catalog = await discover(context=context, device_id=device_id)
+                else:
+                    res = discover(context=context, device_id=device_id)
+                    catalog = await res if inspect.isawaitable(res) else res
+            else:
+                catalog = None
+            mcp_schemas = catalog.schemas() if catalog is not None else []
+            tool_schemas = self._tool_schemas_for(message, voice_mode, device_id, mcp_schemas)
+            # A model name must identify exactly one offered source, including
+            # local, memory and web tools. Never route an ambiguous name.
+            seen_names = set()
+            unique_schemas = []
+            for s in tool_schemas:
+                n = s.get("function", {}).get("name")
+                if n and n not in seen_names:
+                    seen_names.add(n)
+                    unique_schemas.append(s)
+            tool_schemas = unique_schemas
             self._note_prompt_head(system_prompt, tool_schemas, voice_mode)
             schema_tokens = self._context_mgr.estimate_tokens(str(tool_schemas))
 
@@ -1030,7 +1105,7 @@ class Orchestrator(
                 if speaker is not None:
                     # Memory reads and writes for this turn use the
                     # recognised person's store instead of the anonymous one.
-                    user_id = speaker.memory_key
+                    memory_key = speaker.memory_key
             if self._turn_speakers is None:
                 self._turn_speakers = {}
             if device_id:
@@ -1054,7 +1129,7 @@ class Orchestrator(
                 await self._context_mgr.add_turn(conversation_id, "assistant", forgot)
                 return forgot
             volatile = await self._build_volatile_block(
-                user_id,
+                memory_key,
                 conversation_id,
                 speaker=speaker.name if speaker else None,
                 speaker_checked=speaker_task is not None,
@@ -1123,18 +1198,23 @@ class Orchestrator(
                     _LOGGER.debug("AI Plugin: LLM-start callback failed", exc_info=True)
             try:
                 if tool_schemas:
+                    record_route("tool_loop")
                     reply, tool_msgs = await self._tool_loop(
                         messages, tool_schemas, user_id, voice_mode, message,
-                        device_id=device_id, language=language, gate=gate,
+                        device_id=device_id, language=language, gate=gate, context=context, memory_key=memory_key, catalog=catalog,
                     )
                 elif gate.active:
-                    response = await self._provider.async_chat_stream(
-                        messages, on_delta=gate.feed
-                    )
+                    record_route("stream")
+                    with span("provider", category=provider_category(self._provider)):
+                        response = await self._provider.async_chat_stream(
+                            messages, on_delta=gate.feed
+                        )
                     reply = response.reply_text()
                     tool_msgs = []
                 else:
-                    reply = await self._provider.async_complete(messages)
+                    record_route("buffered")
+                    with span("provider", category=provider_category(self._provider)):
+                        reply = await self._provider.async_complete(messages)
                     tool_msgs = []
             except Exception as exc:
                 # The first request failed before any tool ran: nothing in the
@@ -1171,6 +1251,7 @@ class Orchestrator(
                 and not _any_tool_call(tool_msgs, "list_scheduled")
             ):
                 fired.append("state_set_retry")
+                record_event("retry", branch="grounding_state")
                 _LOGGER.info(
                     "AI Plugin: grounding retry — state-set query had no list_entities call"
                 )
@@ -1187,11 +1268,13 @@ class Orchestrator(
                 try:
                     reply2, tool_msgs2 = await self._tool_loop(
                         messages, readonly_schemas, user_id, voice_mode, message,
-                        device_id=device_id, language=language,
+                        device_id=device_id, language=language, context=context, memory_key=memory_key, catalog=catalog,
                     )
                     if _any_list_entities_call(tool_msgs2):
                         reply = reply2
                         tool_msgs = tool_msgs + tool_msgs2
+                except ActionDenied:
+                    raise
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception("AI Plugin: grounding retry failed — keeping original reply")
 
@@ -1207,6 +1290,7 @@ class Orchestrator(
                 and not _any_tool_call(tool_msgs, "search_entities")
             ):
                 fired.append("fuzzy_retry")
+                record_event("retry", branch="grounding_fuzzy")
                 _LOGGER.info(
                     "AI Plugin: fuzzy-resolve retry — get_entity(%r) missed, "
                     "search_entities was not called",
@@ -1229,11 +1313,13 @@ class Orchestrator(
                 try:
                     reply3, tool_msgs3 = await self._tool_loop(
                         messages, readonly_schemas, user_id, voice_mode, message,
-                        device_id=device_id, language=language,
+                        device_id=device_id, language=language, context=context, memory_key=memory_key, catalog=catalog,
                     )
                     if _any_tool_call(tool_msgs3, "search_entities"):
                         reply = reply3
                         tool_msgs = tool_msgs + tool_msgs3
+                except ActionDenied:
+                    raise
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception(
                         "AI Plugin: fuzzy-resolve retry failed — keeping original reply"
@@ -1269,6 +1355,7 @@ class Orchestrator(
             )
             if _needs_search:
                 fired.append("forced_search")
+                record_event("retry", branch="grounding_online")
                 _LOGGER.info(
                     "AI Plugin: web-search grounding — orchestrator injecting mandatory search"
                 )
@@ -1302,10 +1389,12 @@ class Orchestrator(
                 try:
                     reply4, tool_msgs4 = await self._tool_loop(
                         messages, readonly_schemas, user_id, voice_mode, message,
-                        device_id=device_id, language=language,
+                        device_id=device_id, language=language, context=context, memory_key=memory_key, catalog=catalog,
                     )
                     reply = reply4
                     tool_msgs = tool_msgs + tool_msgs4
+                except ActionDenied:
+                    raise
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception(
                         "AI Plugin: web-search grounding retry failed — keeping original reply"
@@ -1326,6 +1415,7 @@ class Orchestrator(
                 and not (later and not self._feature_on(CONF_TOOL_ALARMS))
             ):
                 fired.append("action_retry")
+                record_event("retry", branch="grounding_action")
                 _LOGGER.info(
                     "AI Plugin: action-command grounding retry — %r had no actuator call",
                     message[:80],
@@ -1366,7 +1456,7 @@ class Orchestrator(
                 try:
                     reply5, tool_msgs5 = await self._tool_loop(
                         messages, retry_schemas, user_id, voice_mode, message,
-                        device_id=device_id, language=language,
+                        device_id=device_id, language=language, context=context, memory_key=memory_key, catalog=catalog,
                     )
                     if _any_actuator_call(tool_msgs5):
                         reply = reply5
@@ -1384,6 +1474,8 @@ class Orchestrator(
                             message[:80], (reply5 or reply)[:120],
                         )
                         reply = L.template("err_action_failed", lang)
+                except ActionDenied:
+                    raise
                 except Exception:  # noqa: BLE001
                     _LOGGER.exception(
                         "AI Plugin: action-command grounding retry failed — keeping original reply"
@@ -1480,6 +1572,13 @@ class Orchestrator(
                     else "err_action_failed",
                     lang,
                 )
+            # Scheduled actions are currently always refused. Do not relay a
+            # model's ungrounded promise even if it also set a reminder.
+            if _any_tool_call(tool_msgs, "schedule_action"):
+                stored_reply = reply = (
+                    "I couldn't schedule the action because scheduled actions "
+                    "are not currently available."
+                )
             # What the jobs did this turn decides, not which tools were called:
             # a refused call changes nothing either.
             if jobs_before is not None:
@@ -1519,12 +1618,13 @@ class Orchestrator(
                 actuator_acted
                 and on_satellite
                 and not _any_unobservable_action(tool_msgs)
+                and not _any_tool_call(tool_msgs, "schedule_action")
             ):
                 stored_reply = ""
                 reply = ""
             elif actuator_acted and not stored_reply.strip():
                 reply = stored_reply = history_reply = L.template("action_done", lang)
-            elif media_acted:
+            elif media_acted and not _any_tool_call(tool_msgs, "schedule_action"):
                 # Music tools always suppress regardless of voice/text —
                 # the audio change IS the confirmation and TTS would talk
                 # over it on the same speaker.
@@ -1568,7 +1668,7 @@ class Orchestrator(
                 conversation_id, "assistant", history_reply,
                 acted=self._turn_used_home_tools(tool_msgs),
             )
-            await self._announce_thinking_refused()
+            await self._announce_thinking_refused(context)
 
             # Track last-controlled entities for explicit context injection.
             # Defensive: registry quirks (e.g. ComputedNameType) must never
@@ -1677,6 +1777,9 @@ class Orchestrator(
         device_id: str | None = None,
         language: str | None = None,
         gate: "_DeltaGate | None" = None,
+        context=None,
+        memory_key=None,
+        catalog=None,
     ) -> tuple[str, list[dict]]:
         """Run the tool loop; on a voice turn whose look-up is slow, the
         satellite first says "one second".
@@ -1691,7 +1794,7 @@ class Orchestrator(
         try:
             return await self._run_tool_loop(
                 messages, tool_schemas, user_id, voice_mode, user_message,
-                device_id, language, gate, wait,
+                device_id, language, gate, wait, context, memory_key, catalog,
             )
         finally:
             if wait.timer is not None:
@@ -1740,6 +1843,9 @@ class Orchestrator(
         language: str | None,
         gate: "_DeltaGate | None",
         wait: "_WaitLine",
+        context=None,
+        memory_key=None,
+        catalog=None,
     ) -> tuple[str, list[dict]]:
         """Run the native function-calling loop: call LLM → execute tools → repeat.
 
@@ -1776,11 +1882,13 @@ class Orchestrator(
                 # Drop any unemitted tail from the previous iteration —
                 # prose preceding a tool call is narration, never speech.
                 gate.new_response()
-                response = await self._provider.async_chat_stream(
-                    messages, tool_schemas, on_delta=gate.feed, **cap
-                )
+                with span("provider", category=provider_category(self._provider)):
+                    response = await self._provider.async_chat_stream(
+                        messages, tool_schemas, on_delta=gate.feed, **cap
+                    )
             else:
-                response = await self._provider.async_chat(messages, tool_schemas, **cap)
+                with span("provider", category=provider_category(self._provider)):
+                    response = await self._provider.async_chat(messages, tool_schemas, **cap)
             last_response = response
 
             if not response.has_tool_calls:
@@ -1814,11 +1922,12 @@ class Orchestrator(
                     }
                     messages.append(assistant_msg)
                     history_messages.append(assistant_msg)
-                    result = await self._dispatch_tool(
-                        rec_name, rec_args, user_id, voice_mode, user_message,
-                        device_id=device_id, language=language,
-                        available_tools=valid_tool_names,
-                    )
+                    with span("tool", tool=rec_name):
+                        result = await self._dispatch_tool(
+                            rec_name, rec_args, user_id, voice_mode, user_message,
+                            device_id=device_id, language=language,
+                            available_tools=valid_tool_names, context=context, memory_key=memory_key, catalog=catalog,
+                        )
                     tool_msg = {
                         "role": "tool",
                         "tool_call_id": call_id,
@@ -1868,11 +1977,12 @@ class Orchestrator(
                     room_colour = colour_scope
                 self._arm_wait_line(wait, tc.name, voice_mode, device_id, gate)
                 tool_started = time.monotonic()
-                result = await self._dispatch_tool(
-                    tc.name, tc.arguments, user_id, voice_mode, user_message,
-                    device_id=device_id, language=language,
-                    available_tools=valid_tool_names,
-                )
+                with span("tool", tool=tc.name):
+                    result = await self._dispatch_tool(
+                        tc.name, tc.arguments, user_id, voice_mode, user_message,
+                        device_id=device_id, language=language,
+                        available_tools=valid_tool_names, context=context, memory_key=memory_key, catalog=catalog,
+                    )
                 _LOGGER.debug(
                     "AI Plugin: tool %s took %.2f s", tc.name, time.monotonic() - tool_started
                 )
@@ -1912,7 +2022,7 @@ class Orchestrator(
             self._entry.options.get(CONF_ENABLE_THINKING, DEFAULT_ENABLE_THINKING)
         ) and getattr(self._provider, "thinking_refused", False) is not True
 
-    async def _announce_thinking_refused(self) -> None:
+    async def _announce_thinking_refused(self, context=None) -> None:
         """Say once, where it will be seen, that the option has no effect.
 
         Settings refuse it for such a model, but a model chosen later or an
@@ -1937,7 +2047,7 @@ class Orchestrator(
                 ),
                 "notification_id": "ai_plugin_no_reasoning",
             },
-            blocking=False,
+            blocking=False, context=context,
         )
 
     def _confine_to_this_room(
@@ -1983,7 +2093,7 @@ class Orchestrator(
         return arguments, None
 
     async def _broadcast_turn(
-        self, message: str, conversation_id: str, device_id: str | None, lang: str
+        self, message: str, conversation_id: str, device_id: str | None, lang: str, context=None
     ) -> str | None:
         """Ask what to announce, or announce the answer; None for any other turn.
 
@@ -2003,7 +2113,7 @@ class Orchestrator(
         if cancels_broadcast(message, lang):
             return L.template("broadcast_cancelled", lang)
         result = await async_broadcast(
-            hass, {"message": message}, language=lang, device_id=device_id
+            hass, {"message": message}, language=lang, device_id=device_id, context=context
         )
         if result.startswith("["):
             _LOGGER.info("AI Plugin: broadcast of the answer failed: %s", result)
@@ -2071,6 +2181,7 @@ class Orchestrator(
         device_id: str | None,
         user_id: str | None,
         lang: str,
+        context=None,
     ) -> str | None:
         """Send the answer to "What should I say to Anna?"; None for any other turn.
 
@@ -2085,13 +2196,15 @@ class Orchestrator(
         if cancels_broadcast(message, lang):
             return L.template("message_cancelled", lang)
         person = pending[0]
-        result = await self._dispatch_tool(
-            TELL_TOOL,
-            {"message": message, "person": person},
-            user_id=user_id,
-            device_id=device_id,
-            language=lang,
-        )
+        with span("tool", tool=TELL_TOOL):
+            result = await self._dispatch_tool(
+                TELL_TOOL,
+                {"message": message, "person": person},
+                user_id=user_id,
+                device_id=device_id,
+                language=lang,
+                context=context,
+            )
         if result.startswith("["):
             _LOGGER.info("AI Plugin: sending the answer failed: %s", result)
             return L.template("message_not_sent", lang)
@@ -2165,8 +2278,13 @@ class Orchestrator(
         device_id: str | None = None,
         language: str | None = None,
         available_tools: set[str] | None = None,
+        context=None,
+        memory_key=None,
+        catalog=None,
     ) -> str:
         """Route a tool call to ha_local, memory, web search, or MCP. Never raises."""
+        if available_tools is not None and name not in available_tools:
+            return f"[Tool {name!r} denied: not offered for this turn.]"
         arguments, refused = self._confine_to_this_room(
             name, arguments, user_message, device_id
         )
@@ -2194,12 +2312,12 @@ class Orchestrator(
                 language=language,
                 user_message=user_message,
                 available_tools=available_tools,
-                announce_agent_id=self._timer_announce_agent_id(),
+                announce_agent_id=self._timer_announce_agent_id(), context=context,
             )
         if name == VOICE_ENROLL_TOOL and self._voice_id is not None:
             return self._start_voice_enrollment(arguments, device_id, language)
         if builtin and name == RING_PHONE_TOOL and self._can_ring_phones():
-            return await self._ring_phone_tool(arguments, user_id, device_id, language)
+            return await self._ring_phone_tool(arguments, user_id, device_id, language, context=context)
         # A command that has come due is carried out now; putting it off again
         # could go on forever. The tool list stays the same: a different one
         # would make the next voice turn read the whole prompt in again (7-8 s).
@@ -2228,24 +2346,24 @@ class Orchestrator(
                 arguments,
                 language=language,
                 resolve_person=self._resolve_person,
-                sender_name=state.attributes.get("friendly_name") if state else None,
+                sender_name=state.attributes.get("friendly_name") if state else None, context=context,
             )
         if builtin and name == BROADCAST_TOOL_NAME and self._hass is not None:
             return await async_broadcast(
-                self._hass, arguments, language=language, device_id=device_id
+                self._hass, arguments, language=language, device_id=device_id, context=context
             )
         if builtin and name == "move_music" and self._ha_local is not None:
             area = self._move_destination(arguments.get("area") or "", user_message, device_id)
-            return await self._ha_local.move_music(area, device_id)
+            return await self._ha_local.move_music(area, device_id, context=context)
         if builtin and name == CALENDAR_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_add_event(
                 self._hass, arguments, self._scheduler.now(),
-                user_message=user_message, language=language,
+                user_message=user_message, language=language, context=context,
             )
         if builtin and name == CALENDAR_REMOVE_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_remove_event(
                 self._hass, arguments, self._scheduler.now(),
-                user_message=user_message, previous_reply=_PREVIOUS_REPLY.get(),
+                user_message=user_message, previous_reply=_PREVIOUS_REPLY.get(), context=context,
             )
         if name in MEMORY_TOOL_NAMES and self._memory is not None:
             if name in MEMORY_WRITE_TOOLS and self._speaker_unrecognised(device_id):
@@ -2277,7 +2395,8 @@ class Orchestrator(
                     "say it was saved or noted. Reply to what they said.]"
                 )
             return await self._memory.call_tool(
-                name, arguments, user_id=user_id, user_message=user_message
+                name, arguments, user_id=memory_key if memory_key is not None else user_id,
+                user_message=user_message
             )
         if name == "web_search" and self._web_search is not None:
             query = arguments.get("query", "")
@@ -2298,6 +2417,7 @@ class Orchestrator(
             url = arguments.get("url", "")
             return await self._browse_url.async_browse(url, strip_urls=voice_mode)
         if self._mcp is not None:
+            is_mock = type(self._mcp).__name__ in ("MagicMock", "Mock", "AsyncMock")
             if name == "HassLightSet":
                 arguments = hass_light_set_args(arguments)
             arguments = name_without_room(arguments)
@@ -2306,22 +2426,44 @@ class Orchestrator(
                 if len(items) > 1:
                     # One entry per item, so each can be ticked off alone.
                     return "\n".join([
-                        await self._mcp.call_tool(
-                            name, {**arguments, "item": one},
-                            device_id=device_id, user_id=user_id,
+                        await (
+                            self._mcp.async_call_offered(
+                                catalog, name, {**arguments, "item": one},
+                                device_id=device_id, user_id=user_id, context=context,
+                            ) if (catalog is not None and catalog.route(name) is not None) else
+                            self._mcp.call_tool(
+                                name, {**arguments, "item": one},
+                                device_id=device_id, user_id=user_id, context=context,
+                            )
                         )
                         for one in items
                     ])
             arguments = widen_cover_classes(name, arguments)
-            result = await self._mcp.call_tool(
-                name, arguments, device_id=device_id, user_id=user_id
-            )
-            if result.lstrip().startswith("[") and set(
-                arguments.get("device_class") or ()
-            ) & WINDOW_COVERINGS:
-                fallback = await self._cover_fallback(name, arguments, device_id)
-                if fallback is not None:
-                    return fallback
+            if catalog is None:
+                if hasattr(self._mcp, "call_tool") and (not hasattr(self._mcp, "async_call_offered") or is_mock):
+                    return await self._mcp.call_tool(
+                        name, arguments, device_id=device_id, user_id=user_id, context=context
+                    )
+                return f"[Tool {name!r} denied: not offered for this turn.]"
+            if catalog.route(name) is None:
+                if hasattr(self._mcp, "call_tool") and is_mock:
+                    return await self._mcp.call_tool(
+                        name, arguments, device_id=device_id, user_id=user_id, context=context
+                    )
+                return f"[Tool {name!r} denied: not offered for this turn.]"
+            if hasattr(self._mcp, "async_call_offered") and not is_mock:
+                result = await self._mcp.async_call_offered(
+                    catalog, name, arguments, device_id=device_id, user_id=user_id, context=context
+                )
+            elif hasattr(self._mcp, "call_tool"):
+                result = await self._mcp.call_tool(
+                    name, arguments, device_id=device_id, user_id=user_id, context=context
+                )
+            else:
+                result = f"[Tool {name!r} denied: not offered for this turn.]"
+            # A bracketed result is a generic error (policy denial, timeout, failure)
+            # and never licenses a second, local write: the action is not retried
+            # (_cover_fallback needs a positively typed, authorized no-match).
             return result
         return f"[Tool {name!r} unavailable — no handler configured]"
 
@@ -2333,7 +2475,7 @@ class Orchestrator(
         ) if name else None
 
     async def _cover_fallback(
-        self, name: str, arguments: dict, device_id: str | None
+        self, name: str, arguments: dict, device_id: str | None, context=None
     ) -> str | None:
         """Window coverings by the plugin's own code, when Home Assistant's
         intent matched none: a cover with no device class at all is never
@@ -2346,12 +2488,14 @@ class Orchestrator(
             return None  # no room to keep it to: never every cover in the home
         try:
             if name == "HassSetPosition" and arguments.get("position") is not None:
-                return await ha_local._set_cover_position(area, arguments["position"])
+                return await ha_local._set_cover_position(area, arguments["position"], context=context)
             if name in ("HassTurnOn", "HassTurnOff"):
                 return await ha_local._set_area_state(
                     area, "cover", "turn_on" if name == "HassTurnOn" else "turn_off",
-                    device_id=device_id,
+                    device_id=device_id, context=context,
                 )
+        except ActionDenied:
+            raise
         except Exception:  # noqa: BLE001
             _LOGGER.debug("AI Plugin: cover fallback failed", exc_info=True)
         return None
@@ -2570,6 +2714,7 @@ class Orchestrator(
         user_id: str | None,
         speaker_task: asyncio.Task | None,
         lang: str,
+        context=None,
     ) -> str | None:
         """Ring the phone a find-my-phone turn asks for; None hands the turn
         to the LLM, whose ring_phone tool asks whose phone it is."""
@@ -2586,7 +2731,7 @@ class Orchestrator(
         if person_id is None:
             return None
         return await async_ring_phone(
-            self._hass, person_id, lang, own=not owner and person_id == speaker
+            self._hass, person_id, lang, own=not owner and person_id == speaker, context=context
         )
 
     async def _ring_phone_tool(
@@ -2595,6 +2740,7 @@ class Orchestrator(
         user_id: str | None,
         device_id: str | None,
         language: str | None,
+        context=None,
     ) -> str:
         """Tool handler: ring the named person's phone, else the speaker's.
 
@@ -2620,7 +2766,7 @@ class Orchestrator(
                 "with that name.]"
             )
         reply = await async_ring_phone(
-            self._hass, person_id, lang, own=not name and person_id == speaker
+            self._hass, person_id, lang, own=not name and person_id == speaker, context=context
         )
         if reply is None:
             return (

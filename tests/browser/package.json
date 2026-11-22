@@ -1,0 +1,13 @@
+{
+  "name": "ai-plugin-history-panel-browser-tests",
+  "private": true,
+  "description": "Real-browser (Playwright/Chromium) tests for custom_components/ai_plugin/frontend/history-panel.js. Isolated from the Python suite and from tests/frontend.",
+  "scripts": {
+    "test": "playwright test",
+    "install:browser": "playwright install chromium",
+    "install:browser:ci": "playwright install --with-deps chromium"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.0"
+  }
+}
