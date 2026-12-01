@@ -332,6 +332,65 @@ async def test_options_flow_cache_metrics_toggle(hass: HomeAssistant, mock_setup
         assert entry.options["cache_metrics"] is selected
 
 
+async def test_options_flow_warmup_settings_are_independent(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """Both default off, are saved independently, and neither implies the other."""
+    entry = _create_mock_entry(hass)
+    cases = [
+        ({"openai_warmup": True}, True, 0),
+        ({"voice_prompt_refresh_seconds": 300}, False, 300),
+        ({"openai_warmup": True, "voice_prompt_refresh_seconds": 120}, True, 120),
+        ({"openai_warmup": False, "voice_prompt_refresh_seconds": 0}, False, 0),
+    ]
+    for user_input, backend, refresh in cases:
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={"next_step_id": "advanced"}
+        )
+        keys = {str(k): k for k in result["data_schema"].schema}
+        assert keys["openai_warmup"].default() is entry.options.get("openai_warmup", False)
+        assert keys["voice_prompt_refresh_seconds"].default() == entry.options.get(
+            "voice_prompt_refresh_seconds", 0
+        )
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input=user_input
+        )
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert result["data"]["openai_warmup"] is backend
+        assert result["data"]["voice_prompt_refresh_seconds"] == refresh
+
+
+async def test_options_flow_warmup_defaults_are_off(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    entry = _create_mock_entry(hass)
+    result = await hass.config_entries.options.async_init(entry.entry_id)
+    result = await hass.config_entries.options.async_configure(
+        result["flow_id"], user_input={"next_step_id": "advanced"}
+    )
+    keys = {str(k): k for k in result["data_schema"].schema}
+    assert keys["openai_warmup"].default() is False
+    assert keys["voice_prompt_refresh_seconds"].default() == 0
+
+
+def test_warmup_option_texts_say_the_settings_are_independent() -> None:
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).parents[3] / "custom_components" / "ai_plugin"
+    for name in ("strings.json", "translations/en.json"):
+        data = json.loads((root / name).read_text())
+        advanced = data["options"]["step"]["advanced"]
+        for section in ("data", "data_description"):
+            assert "openai_warmup" in advanced[section]
+            assert "voice_prompt_refresh_seconds" in advanced[section]
+        refresh = advanced["data_description"]["voice_prompt_refresh_seconds"]
+        backend = advanced["data_description"]["openai_warmup"]
+        assert "never selects a server type" in refresh
+        assert "does not repeat anything on a timer" in backend
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # Helpers
 # ══════════════════════════════════════════════════════════════════════════════

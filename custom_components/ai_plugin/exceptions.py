@@ -30,3 +30,12 @@ class BackendUnreachable(OrchestratorError):
     """
 
     nothing_done: bool = False
+
+
+class WarmUpUnsupported(OrchestratorError):
+    """The server refused a prompt warm-up in a way that will not change.
+
+    Raised for a permanent HTTP refusal (400 or 405). The
+    warm-up loop stops until the agent is reconfigured and reloaded. Carries
+    only the status code, never request detail.
+    """

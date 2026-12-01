@@ -36,6 +36,8 @@ from ..const import (
     CONF_MAX_TOKENS,
     CONF_MAX_TOOL_ITERATIONS,
     CONF_CACHE_METRICS,
+    CONF_OPENAI_WARMUP,
+    CONF_VOICE_PROMPT_REFRESH_SECONDS,
     CONF_KEEP_ALIVE,
     CONF_LLM_WAIT_FILLER,
     CONF_LLM_WAIT_FILLER_TEXT,
@@ -68,6 +70,9 @@ from ..const import (
     DEFAULT_MAX_RESULTS,
     DEFAULT_MAX_TOOL_ITERATIONS,
     DEFAULT_CACHE_METRICS,
+    DEFAULT_OPENAI_WARMUP,
+    DEFAULT_VOICE_PROMPT_REFRESH_SECONDS,
+    VOICE_PROMPT_REFRESH_MAX_S,
     DEFAULT_KEEP_ALIVE,
     DEFAULT_LLM_WAIT_FILLER,
     DEFAULT_LLM_WAIT_FILLER_TEXT,
@@ -311,6 +316,24 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 CONF_CACHE_METRICS,
                 default=current.get(CONF_CACHE_METRICS, DEFAULT_CACHE_METRICS),
             ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_OPENAI_WARMUP,
+                default=current.get(CONF_OPENAI_WARMUP, DEFAULT_OPENAI_WARMUP),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_VOICE_PROMPT_REFRESH_SECONDS,
+                default=current.get(
+                    CONF_VOICE_PROMPT_REFRESH_SECONDS, DEFAULT_VOICE_PROMPT_REFRESH_SECONDS
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    max=VOICE_PROMPT_REFRESH_MAX_S,
+                    step=30,
+                    mode=selector.NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            ),
             vol.Optional(
                 CONF_PRUNE_TOOL_SCHEMAS,
                 default=current.get(CONF_PRUNE_TOOL_SCHEMAS, DEFAULT_PRUNE_TOOL_SCHEMAS),
