@@ -8,6 +8,26 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
+- **Optional cache metrics (off by default).** With *Log prompt-cache token counts* on
+  (Advanced settings), successfully decoded OpenAI-compatible chat responses (such as
+  GMLX responses) produce an INFO line with reported prompt, cached and completion token
+  counts, or `n/a` when unavailable. Native Ollama requests, failed HTTP requests and
+  invalid JSON are not instrumented. A decoded response can be logged even if its message
+  format is subsequently rejected. The metrics line includes no prompt, reply, tool,
+  model, URL, key or conversation ID; no extra request is sent.
+
+  Home Assistant's default WARNING logging hides INFO lines. To see them, configure the
+  provider logger in `configuration.yaml` (merge this into any existing `logger` block):
+
+  ```yaml
+  logger:
+    default: warning
+    logs:
+      custom_components.ai_plugin.providers.openai_compat: info
+  ```
+
+  This enables other INFO messages from that provider too; it does not change the
+  contents of those other log messages.
 - **Experimental spoken waiting message before LLM replies.** A new *Speak a waiting
   message before LLM replies (experimental)* option under Configure → Advanced, off by
   default. On a real voice satellite whose Assist pipeline streams text-to-speech, it
@@ -16,6 +36,7 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
   saved to the conversation history and not part of the final reply, though it is
   remembered for the self-echo filter. It does nothing when Home Assistant gives the
   turn no such listener.
+  The wording is set under *Waiting message* (default "Okay, one moment.").
 
 ### Fixed
 
