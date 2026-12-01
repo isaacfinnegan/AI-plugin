@@ -369,17 +369,54 @@ def test_gate_split_chunks_and_flush_drop_designator_in_voice() -> None:
     for fragment in ("It is 7", "9 degr", "ees", " F out", "side. Later it is **8", "2**°", "F."):
         gate.feed(fragment)
     assert got == ["It is 79 degrees outside. "]
-    gate.flush_final("It is 79 degrees F outside. Later it is **82**°F.")
-    assert "".join(got).split() == "It is 79 degrees outside. Later it is 82 degrees.".split()
+    # The core flattens its final reply once before handing it to the gate.
+    gate.flush_final(
+        _flatten_for_voice("It is 79 degrees F outside. Later it is **82**°F.", "en")
+    )
+    assert got == ["It is 79 degrees outside. ", "Later it is 82 degrees."]
 
 
-def test_gate_flush_only_drops_designator_in_voice() -> None:
+def test_gate_flush_sends_formatted_final_as_is() -> None:
+    """flush_final must not format again: the core already did, once."""
     voice: list[str] = []
     typed: list[str] = []
-    _DeltaGate(voice.append, lang="en", voice_mode=True).flush_final("It is 79°F.")
+    _DeltaGate(voice.append, lang="en", voice_mode=True).flush_final("It is 79 degrees.")
     _DeltaGate(typed.append, lang="en", voice_mode=False).flush_final("It is 79°F.")
     assert voice == ["It is 79 degrees."]
     assert typed == ["It is 79°F."]
+
+
+def test_gate_flush_sends_only_suffix_for_nested_list_marker() -> None:
+    """'- 1. item' loses one marker per flatten pass. The core's final text
+    has had exactly one pass, so it must stay a prefix match of what was
+    streamed (also one pass) and only the unsent suffix may go out."""
+    raw = "- 1. Check the thermostat. Then wait."
+    final = _flatten_for_voice(raw, "en")
+    assert final == "1. Check the thermostat. Then wait."
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="en", voice_mode=True)
+    gate.feed(raw)
+    streamed = " ".join("".join(got).split())
+    assert streamed
+    assert final.startswith(streamed)
+    gate.flush_final(final)
+    spoken = " ".join("".join(got).split())
+    assert spoken == final
+    assert spoken.count("Check the thermostat") == 1
+    assert got[-1] == "Then wait."
+
+
+def test_gate_nested_list_marker_with_temperature_streams_once() -> None:
+    raw = "- 1. It is **79**°F inside. Then wait."
+    final = _flatten_for_voice(raw, "en")
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="en", voice_mode=True)
+    for fragment in ("- 1. It is **7", "9**°", "F inside. Then ", "wait."):
+        gate.feed(fragment)
+    gate.flush_final(final)
+    spoken = " ".join("".join(got).split())
+    assert spoken == final == "1. It is 79 degrees inside. Then wait."
+    assert spoken.count("79 degrees") == 1
 
 
 def test_gate_voice_non_english_keeps_unit_in_stream_and_flush() -> None:
