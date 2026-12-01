@@ -882,7 +882,7 @@ class Orchestrator(
                     "AI Plugin: shortcut hit for conv=%s", conversation_id
                 )
                 if voice_mode:
-                    shortcut_reply = _flatten_for_voice(shortcut_reply)
+                    shortcut_reply = _flatten_for_voice(shortcut_reply, lang)
                 await self._context_mgr.add_turn(
                     conversation_id, "assistant", shortcut_reply
                 )
@@ -1449,7 +1449,7 @@ class Orchestrator(
             stored_reply = _strip_emoji(stored_reply) or stored_reply
             stored_reply = _strip_filler_closing(stored_reply) or stored_reply
             if voice_mode:
-                stored_reply = _flatten_for_voice(stored_reply) or stored_reply
+                stored_reply = _flatten_for_voice(stored_reply, lang) or stored_reply
 
             # TTS suppression for actuator tool calls — the visible/audible
             # change IS the confirmation. Speaking "OK lights on" while the
