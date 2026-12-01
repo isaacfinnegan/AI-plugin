@@ -200,17 +200,27 @@ _MD_BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+", re.MULTILINE)
 
 _MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+", re.MULTILINE)
 
+# Spoken temperatures drop the scale: "79°F" / "79 degrees F" -> "79 degrees".
+# Requires a digit and an explicit degree marker, because a bare "C" or "F"
+# can mean something else ("5 F-16s", "Fahrenheit 451", "vitamin C").
+_VOICE_TEMPERATURE_RE = re.compile(
+    r"(?<=\d)(?:\s*°\s*|(\s+degrees?)\s+)(?:fahrenheit|celsius|[fc])(?![\w-])",
+    re.IGNORECASE,
+)
+
 def _flatten_for_voice(text: str) -> str:
     """Strip markdown + collapse newlines for voice TTS.
 
     Multi-line replies with bullets or **bold** read poorly via TTS
     ("asterisk asterisk Title asterisk asterisk") and may interact badly
     with announce-style media routing. Voice-mode replies should be
-    plain flowing prose. Idempotent.
+    plain flowing prose. Also drops the Fahrenheit/Celsius designator from
+    spoken temperatures. Idempotent.
     """
     if not text:
         return text
-    cleaned = _MD_BOLD_RE.sub(r"\1", text)
+    cleaned = _VOICE_TEMPERATURE_RE.sub(lambda m: m.group(1) or " degrees", text)
+    cleaned = _MD_BOLD_RE.sub(r"\1", cleaned)
     cleaned = _MD_ITALIC_RE.sub(r"\1", cleaned)
     cleaned = _MD_HEADING_RE.sub("", cleaned)
     cleaned = _MD_BULLET_RE.sub("", cleaned)

@@ -3,9 +3,12 @@
 from __future__ import annotations
 
 import json
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, patch
+
+import pytest
 
 from custom_components.ai_plugin.orchestrator.delta_gate import _DeltaGate
+from custom_components.ai_plugin.orchestrator.textproc import _flatten_for_voice
 from custom_components.ai_plugin.providers import ChatResponse
 
 from .test_conversation import _baseline_orch, _make_mock_entry
@@ -225,3 +228,91 @@ async def test_entity_streams_deltas_into_chat_log(hass) -> None:
     assert result.response.speech["plain"]["speech"] == "It is sunny. Enjoy the day."
     # deltas actually reached the (stub) chat log — kwargs prove wiring
     assert mock_orch.async_process.await_args.kwargs["on_delta"] is not None
+
+
+# ── voice temperature designator ──────────────────────────────────────────────
+
+
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [
+        ("It is 79°F outside.", "It is 79 degrees outside."),
+        ("It is 79 °F outside.", "It is 79 degrees outside."),
+        ("It is 79 degrees F outside.", "It is 79 degrees outside."),
+        ("It is 79 degrees Fahrenheit.", "It is 79 degrees."),
+        ("It is 26 degrees Celsius.", "It is 26 degrees."),
+        ("It is 26 degree c today.", "It is 26 degree today."),
+        ("It is -5.5°C.", "It is -5.5 degrees."),
+        ("It is 72.4 degrees F.", "It is 72.4 degrees."),
+        ("Inside 21°C, outside 30°F.", "Inside 21 degrees, outside 30 degrees."),
+        # Values and unrelated words stay untouched.
+        ("It is 21 degrees.", "It is 21 degrees."),
+        ("It is 21°.", "It is 21°."),
+        ("7 degrees of freedom.", "7 degrees of freedom."),
+        ("90 degrees north.", "90 degrees north."),
+        ("The 5 F-16s landed.", "The 5 F-16s landed."),
+        ("Fahrenheit 451 is a book.", "Fahrenheit 451 is a book."),
+        ("Take 500 mg of vitamin C.", "Take 500 mg of vitamin C."),
+        ("It is 79 degrees Fun.", "It is 79 degrees Fun."),
+    ],
+)
+def test_flatten_for_voice_drops_temperature_designator(
+    spoken: str, expected: str
+) -> None:
+    assert _flatten_for_voice(spoken) == expected
+    assert _flatten_for_voice(_flatten_for_voice(spoken)) == expected
+
+
+def test_gate_voice_drops_designator_but_typed_keeps_it() -> None:
+    voice: list[str] = []
+    typed: list[str] = []
+    for got, voice_mode in ((voice, True), (typed, False)):
+        gate = _DeltaGate(got.append, lang="en", voice_mode=voice_mode)
+        gate.feed("It is 79 degrees F outside. Enjoy ")
+        gate.feed("it.")
+    assert voice == ["It is 79 degrees outside. "]
+    assert typed == ["It is 79 degrees F outside. "]
+
+
+async def _temperature_reply(is_voice: bool) -> str:
+    orch = _baseline_orch()
+    orch._is_voice_device = lambda device_id: is_voice
+    mock_provider = MagicMock()
+    mock_provider.async_complete = AsyncMock(
+        return_value="It's 79 degrees F in the kitchen."
+    )
+    orch._provider = mock_provider
+    return await orch.async_process(
+        "tell me about the kitchen", "conv-temp", "en", device_id="sat-1"
+    )
+
+
+async def test_orchestrator_voice_reply_drops_designator() -> None:
+    assert await _temperature_reply(True) == "It's 79 degrees in the kitchen."
+
+
+async def test_orchestrator_typed_reply_keeps_designator() -> None:
+    assert await _temperature_reply(False) == "It's 79 degrees F in the kitchen."
+
+
+@pytest.mark.parametrize(
+    ("is_voice", "expected"),
+    [(True, "The temperature is 79 degrees."), (False, "The temperature is 79°F.")],
+)
+async def test_orchestrator_shortcut_reply_designator(
+    is_voice: bool, expected: str
+) -> None:
+    orch = _baseline_orch()
+    orch._is_voice_device = lambda device_id: is_voice
+    orch._hass = MagicMock()
+    with patch(
+        "custom_components.ai_plugin.orchestrator.core.try_shortcut",
+        return_value="The temperature is 79°F.",
+    ):
+        reply = await orch.async_process(
+            "what is the temperature in the kitchen",
+            "conv-shortcut",
+            "en",
+            device_id="sat-1",
+        )
+    assert reply == expected

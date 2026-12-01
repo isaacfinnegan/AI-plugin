@@ -766,6 +766,8 @@ class Orchestrator(
                 _LOGGER.info(
                     "AI Plugin: shortcut hit for conv=%s", conversation_id
                 )
+                if voice_mode:
+                    shortcut_reply = _flatten_for_voice(shortcut_reply)
                 await self._context_mgr.add_turn(
                     conversation_id, "assistant", shortcut_reply
                 )
