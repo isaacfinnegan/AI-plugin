@@ -263,6 +263,49 @@ def test_flatten_for_voice_drops_temperature_designator(
     assert _flatten_for_voice(_flatten_for_voice(spoken)) == expected
 
 
+@pytest.mark.parametrize(
+    ("spoken", "expected"),
+    [
+        ("It is **79**°F outside.", "It is 79 degrees outside."),
+        ("It is **79 degrees F** outside.", "It is 79 degrees outside."),
+        ("It is *79*°C.", "It is 79 degrees."),
+        ("- **21**°C inside\n- **30**°F outside", "21 degrees inside 30 degrees outside"),
+    ],
+)
+def test_flatten_for_voice_strips_markdown_before_temperature(
+    spoken: str, expected: str
+) -> None:
+    assert _flatten_for_voice(spoken, "en") == expected
+    assert _flatten_for_voice(_flatten_for_voice(spoken, "en"), "en") == expected
+
+
+@pytest.mark.parametrize(
+    "spoken",
+    [
+        "Es sind 79°F draußen.",
+        "Es sind 26 Grad Celsius.",
+        "Il fait 26°C dehors.",
+        "Hace 79 degrees F fuera.",
+        "Są 79 °C na zewnątrz.",
+        "Het is 21°C binnen.",
+    ],
+)
+@pytest.mark.parametrize("lang", ["de", "fr", "es", "pl", "nl", "pt", "de-DE"])
+def test_flatten_for_voice_leaves_other_languages_untouched(
+    spoken: str, lang: str
+) -> None:
+    assert _flatten_for_voice(spoken, lang) == spoken
+
+
+@pytest.mark.parametrize("lang", ["en", "en-US", "en_GB", "EN", "", None])
+def test_flatten_for_voice_english_language_codes(lang) -> None:
+    assert _flatten_for_voice("It is 79°F.", lang) == "It is 79 degrees."
+
+
+def test_flatten_for_voice_other_language_still_flattens_markdown() -> None:
+    assert _flatten_for_voice("**Es** sind 79°F.\n- ok", "de") == "Es sind 79°F. ok"
+
+
 def test_gate_voice_drops_designator_but_typed_keeps_it() -> None:
     voice: list[str] = []
     typed: list[str] = []
@@ -316,3 +359,70 @@ async def test_orchestrator_shortcut_reply_designator(
             device_id="sat-1",
         )
     assert reply == expected
+
+
+def test_gate_split_chunks_and_flush_drop_designator_in_voice() -> None:
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="en", voice_mode=True)
+    # The degree marker is split across provider fragments, and the closing
+    # sentence only leaves the gate through flush_final.
+    for fragment in ("It is 7", "9 degr", "ees", " F out", "side. Later it is **8", "2**°", "F."):
+        gate.feed(fragment)
+    assert got == ["It is 79 degrees outside. "]
+    gate.flush_final("It is 79 degrees F outside. Later it is **82**°F.")
+    assert "".join(got).split() == "It is 79 degrees outside. Later it is 82 degrees.".split()
+
+
+def test_gate_flush_only_drops_designator_in_voice() -> None:
+    voice: list[str] = []
+    typed: list[str] = []
+    _DeltaGate(voice.append, lang="en", voice_mode=True).flush_final("It is 79°F.")
+    _DeltaGate(typed.append, lang="en", voice_mode=False).flush_final("It is 79°F.")
+    assert voice == ["It is 79 degrees."]
+    assert typed == ["It is 79°F."]
+
+
+def test_gate_voice_non_english_keeps_unit_in_stream_and_flush() -> None:
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="de", voice_mode=True)
+    gate.feed("Es sind 79°F draußen. Danach ")
+    gate.feed("26 Grad Celsius.")
+    assert got == ["Es sind 79°F draußen. "]
+    gate.flush_final("Es sind 79°F draußen. Danach 26 Grad Celsius.")
+    assert "".join(got).split() == "Es sind 79°F draußen. Danach 26 Grad Celsius.".split()
+
+
+async def test_orchestrator_voice_reply_non_english_keeps_unit() -> None:
+    orch = _baseline_orch()
+    orch._is_voice_device = lambda device_id: True
+    orch._provider = MagicMock()
+    orch._provider.async_complete = AsyncMock(return_value="Es sind 79°F in der Küche.")
+    reply = await orch.async_process(
+        "wie warm ist es", "conv-de", "de-DE", device_id="sat-1"
+    )
+    assert reply == "Es sind 79°F in der Küche."
+
+
+async def test_orchestrator_voice_reply_regional_english_drops_designator() -> None:
+    orch = _baseline_orch()
+    orch._is_voice_device = lambda device_id: True
+    orch._provider = MagicMock()
+    orch._provider.async_complete = AsyncMock(return_value="It's **79**°F in the kitchen.")
+    reply = await orch.async_process(
+        "how warm is it", "conv-en-us", "en-US", device_id="sat-1"
+    )
+    assert reply == "It's 79 degrees in the kitchen."
+
+
+async def test_orchestrator_shortcut_non_english_voice_keeps_unit() -> None:
+    orch = _baseline_orch()
+    orch._is_voice_device = lambda device_id: True
+    orch._hass = MagicMock()
+    with patch(
+        "custom_components.ai_plugin.orchestrator.core.try_shortcut",
+        return_value="Die Temperatur ist 79°F.",
+    ):
+        reply = await orch.async_process(
+            "wie warm ist es in der küche", "conv-sc-de", "de", device_id="sat-1"
+        )
+    assert reply == "Die Temperatur ist 79°F."

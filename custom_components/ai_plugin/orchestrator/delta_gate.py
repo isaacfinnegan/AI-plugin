@@ -90,7 +90,7 @@ class _DeltaGate:
         s = _strip_narration(sentence, lang=self._lang)
         s = _strip_emoji(s)
         if self._voice:
-            s = _flatten_for_voice(s)
+            s = _flatten_for_voice(s, self._lang)
         s = s.strip()
         if not s:
             return
@@ -117,6 +117,10 @@ class _DeltaGate:
         listener = self._listener
         self._listener = None
         final_text = (final_text or "").strip()
+        if self._voice:
+            # Idempotent: the orchestrator already flattened its reply, but
+            # this keeps the gate's spoken text consistent for any caller.
+            final_text = _flatten_for_voice(final_text, self._lang)
         if not self._forwarded:
             if final_text and not self._closed:
                 try:
