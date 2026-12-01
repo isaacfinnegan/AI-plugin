@@ -24,7 +24,7 @@ const ADVANCED_GROUPS = {
       "openai_warmup", "voice_prompt_refresh_seconds", "cache_metrics"]],
   ],
   dialog: [
-    ["Conversation", ["system_prompt", "voice_mode", "llm_wait_filler", "llm_wait_filler_text", "continue_conversation", "follow_up_delay"]],
+    ["Conversation", ["system_prompt", "voice_mode", "voice_omit_temp_unit", "llm_wait_filler", "llm_wait_filler_text", "continue_conversation", "follow_up_delay"]],
     ["Satellites", ["self_echo_filter", "timer_announce", "feedback_loop_devices", "offline_fallback"]],
     ["Location", ["location_bias", "location_entity"]],
     ["This page", ["show_panel"]],

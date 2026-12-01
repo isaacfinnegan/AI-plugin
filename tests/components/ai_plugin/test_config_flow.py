@@ -332,6 +332,29 @@ async def test_options_flow_cache_metrics_toggle(hass: HomeAssistant, mock_setup
         assert entry.options["cache_metrics"] is selected
 
 
+async def test_options_flow_voice_omit_temp_unit_toggle(
+    hass: HomeAssistant, mock_setup_entry
+) -> None:
+    """The Advanced form defaults on, keeps the choice, and can switch it off and on."""
+    entry = _create_mock_entry(hass)
+    for previous, selected in ((True, False), (False, True)):
+        result = await hass.config_entries.options.async_init(entry.entry_id)
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={"next_step_id": "advanced"}
+        )
+        assert result["type"] == FlowResultType.FORM
+        field = next(
+            key for key in result["data_schema"].schema if key == "voice_omit_temp_unit"
+        )
+        assert field.default() is previous
+        result = await hass.config_entries.options.async_configure(
+            result["flow_id"], user_input={"voice_omit_temp_unit": selected}
+        )
+        assert result["type"] == FlowResultType.CREATE_ENTRY
+        assert result["data"]["voice_omit_temp_unit"] is selected
+        assert entry.options["voice_omit_temp_unit"] is selected
+
+
 async def test_options_flow_warmup_settings_are_independent(
     hass: HomeAssistant, mock_setup_entry
 ) -> None:

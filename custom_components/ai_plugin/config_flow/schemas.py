@@ -54,6 +54,7 @@ from ..const import (
     CONF_TEMPERATURE,
     CONF_TOP_P,
     CONF_VOICE_MODE,
+    CONF_VOICE_OMIT_TEMP_UNIT,
     CONF_WEB_SEARCH_BACKEND,
     CONF_WEB_SEARCH_ENABLED,
     FEATURE_TOOLS,
@@ -76,6 +77,7 @@ from ..const import (
     DEFAULT_KEEP_ALIVE,
     DEFAULT_LLM_WAIT_FILLER,
     DEFAULT_LLM_WAIT_FILLER_TEXT,
+    DEFAULT_VOICE_OMIT_TEMP_UNIT,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_OFFLINE_FALLBACK,
@@ -249,6 +251,12 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
             vol.Optional(
                 CONF_VOICE_MODE,
                 default=current.get(CONF_VOICE_MODE, DEFAULT_VOICE_MODE),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_VOICE_OMIT_TEMP_UNIT,
+                default=current.get(
+                    CONF_VOICE_OMIT_TEMP_UNIT, DEFAULT_VOICE_OMIT_TEMP_UNIT
+                ),
             ): selector.BooleanSelector(),
             vol.Optional(
                 CONF_LLM_WAIT_FILLER,

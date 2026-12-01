@@ -497,3 +497,196 @@ async def test_orchestrator_shortcut_non_english_voice_keeps_unit() -> None:
             "wie warm ist es in der küche", "conv-sc-de", "de", device_id="sat-1"
         )
     assert reply == "Die Temperatur ist 79°F."
+
+
+# ── "Omit temperature unit in voice replies" option ──────────────────────────
+
+_UNIT_OPTION = "voice_omit_temp_unit"
+
+
+def _orch_with_option(value=None, *, voice: bool = True, present: bool = True):
+    options = {
+        "base_url": "http://localhost:11434/v1",
+        "model": "llama3.2:3b",
+    }
+    if present:
+        options[_UNIT_OPTION] = value
+    orch = _baseline_orch(_make_mock_entry(options))
+    orch._is_voice_device = lambda device_id: voice
+    return orch
+
+
+def test_option_constants_default_to_deployed_behaviour() -> None:
+    from custom_components.ai_plugin.const import (
+        CONF_VOICE_OMIT_TEMP_UNIT,
+        DEFAULT_VOICE_OMIT_TEMP_UNIT,
+    )
+
+    assert CONF_VOICE_OMIT_TEMP_UNIT == _UNIT_OPTION
+    assert DEFAULT_VOICE_OMIT_TEMP_UNIT is True
+
+
+@pytest.mark.parametrize(
+    ("spoken", "kept"),
+    [
+        ("It is 79°F.", "It is 79°F."),
+        ("It is 79 degrees F.", "It is 79 degrees F."),
+        ("It is **79**°F.", "It is 79°F."),
+        ("It is 26 degrees Celsius.", "It is 26 degrees Celsius."),
+    ],
+)
+def test_flatten_for_voice_keeps_unit_when_option_off(spoken: str, kept: str) -> None:
+    assert _flatten_for_voice(spoken, "en", False) == kept
+    # Omitting is the default, and it does change these replies.
+    assert _flatten_for_voice(spoken, "en") == _flatten_for_voice(spoken, "en", True)
+    assert _flatten_for_voice(spoken, "en") != kept
+
+
+def test_flatten_for_voice_option_off_still_flattens_markdown() -> None:
+    assert (
+        _flatten_for_voice("- **21**°C inside\n- **30**°F outside", "en", False)
+        == "21°C inside 30°F outside"
+    )
+
+
+def test_gate_option_off_keeps_unit_in_stream_and_split_chunks() -> None:
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="en", voice_mode=True, omit_temp_unit=False)
+    for fragment in ("It is 7", "9 degr", "ees", " F out", "side. Later it is **8", "2**°", "F."):
+        gate.feed(fragment)
+    assert got == ["It is 79 degrees F outside. "]
+    gate.flush_final("It is 79 degrees F outside. Later it is 82°F.")
+    assert got == ["It is 79 degrees F outside. ", "Later it is 82°F."]
+
+
+def test_gate_option_defaults_on() -> None:
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="en", voice_mode=True)
+    gate.feed("It is 79°F outside. Enjoy ")
+    assert got == ["It is 79 degrees outside. "]
+
+
+@pytest.mark.parametrize("voice_mode", [True, False])
+def test_gate_option_off_typed_and_voice_match_non_english(voice_mode: bool) -> None:
+    got: list[str] = []
+    gate = _DeltaGate(got.append, lang="de", voice_mode=voice_mode, omit_temp_unit=False)
+    gate.feed("Es sind 79°F draußen. Danach ")
+    assert got == ["Es sind 79°F draußen. "]
+
+
+async def _complete_reply(orch, text: str, language: str = "en") -> str:
+    orch._provider = MagicMock()
+    orch._provider.async_complete = AsyncMock(return_value=text)
+    return await orch.async_process(
+        "tell me about the kitchen", "conv-opt", language, device_id="sat-1"
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "present", "expected"),
+    [
+        (None, False, "It's 79 degrees in the kitchen."),  # never saved: default
+        (True, True, "It's 79 degrees in the kitchen."),
+        (False, True, "It's 79 degrees F in the kitchen."),
+        # Strict bool (`is True`): a saved non-bool never omits the unit.
+        ("true", True, "It's 79 degrees F in the kitchen."),
+        (1, True, "It's 79 degrees F in the kitchen."),
+        (None, True, "It's 79 degrees F in the kitchen."),
+    ],
+)
+async def test_orchestrator_final_reply_honours_option(option, present, expected) -> None:
+    orch = _orch_with_option(option, present=present)
+    assert await _complete_reply(orch, "It's 79 degrees F in the kitchen.") == expected
+
+
+@pytest.mark.parametrize("option", [True, False])
+async def test_orchestrator_typed_reply_never_changes(option) -> None:
+    orch = _orch_with_option(option, voice=False)
+    assert (
+        await _complete_reply(orch, "It's 79 degrees F in the kitchen.")
+        == "It's 79 degrees F in the kitchen."
+    )
+
+
+@pytest.mark.parametrize("option", [True, False])
+async def test_orchestrator_non_english_voice_never_changes(option) -> None:
+    orch = _orch_with_option(option)
+    assert (
+        await _complete_reply(orch, "Es sind 79°F in der Küche.", "de-DE")
+        == "Es sind 79°F in der Küche."
+    )
+
+
+@pytest.mark.parametrize(
+    ("option", "is_voice", "expected"),
+    [
+        (True, True, "The temperature is 79 degrees."),
+        (False, True, "The temperature is 79°F."),
+        (True, False, "The temperature is 79°F."),
+        (False, False, "The temperature is 79°F."),
+    ],
+)
+async def test_orchestrator_shortcut_honours_option(option, is_voice, expected) -> None:
+    orch = _orch_with_option(option, voice=is_voice)
+    orch._hass = MagicMock()
+    with patch(
+        "custom_components.ai_plugin.orchestrator.core.try_shortcut",
+        return_value="The temperature is 79°F.",
+    ):
+        reply = await orch.async_process(
+            "what is the temperature in the kitchen", "conv-sc", "en", device_id="sat-1"
+        )
+    assert reply == expected
+
+
+@pytest.mark.parametrize(
+    ("option", "first", "final"),
+    [
+        (True, "It is 79 degrees outside. ", "It is 79 degrees outside. Later it is 82 degrees."),
+        (False, "It is 79°F outside. ", "It is 79°F outside. Later it is 82°F."),
+    ],
+)
+async def test_orchestrator_streaming_and_final_agree(option, first, final) -> None:
+    orch = _orch_with_option(option)
+    got: list[str] = []
+
+    async def fake_stream(messages, tools=None, on_delta=None):
+        on_delta("It is 79°F ")
+        on_delta("outside. Later it is **82**°F.")
+        return ChatResponse(content="It is 79°F outside. Later it is **82**°F.")
+
+    orch._provider = MagicMock()
+    orch._provider.async_chat_stream = AsyncMock(side_effect=fake_stream)
+    reply = await orch.async_process(
+        "tell me about the weather", "conv-stream-opt", "en",
+        device_id="sat-1", on_delta=got.append,
+    )
+    assert got[0] == first
+    assert reply == final
+    assert " ".join("".join(got).split()) == final
+
+
+async def test_orchestrator_reads_option_from_current_entry_options() -> None:
+    """A reload hands the orchestrator a new entry; each turn reads its options."""
+    orch = _orch_with_option(True)
+    assert await _complete_reply(orch, "It's 79°F.") == "It's 79 degrees."
+    orch = _orch_with_option(False)
+    assert await _complete_reply(orch, "It's 79°F.") == "It's 79°F."
+
+
+@pytest.mark.parametrize("selected", [True, False])
+async def test_form_merge_persists_into_orchestrator(selected: bool) -> None:
+    """What the Advanced form returns, merged as the options flow merges it,
+    drives the orchestrator; an unrelated later save keeps the choice."""
+    from custom_components.ai_plugin.option_values import merge_advanced_options
+
+    saved = {"base_url": "http://localhost:11434/v1", "model": "llama3.2:3b"}
+    saved = merge_advanced_options(saved, {_UNIT_OPTION: selected, "voice_mode": True})
+    assert saved[_UNIT_OPTION] is selected
+    # A later save that carries the form's current value keeps it intact.
+    saved = merge_advanced_options(saved, {_UNIT_OPTION: selected, "context_window": 4096})
+    assert saved[_UNIT_OPTION] is selected
+    orch = _baseline_orch(_make_mock_entry(saved))
+    orch._is_voice_device = lambda device_id: True
+    expected = "It's 79 degrees." if selected else "It's 79°F."
+    assert await _complete_reply(orch, "It's 79°F.") == expected

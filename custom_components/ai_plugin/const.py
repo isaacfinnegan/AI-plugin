@@ -85,6 +85,12 @@ DEFAULT_LLM_WAIT_FILLER = False
 # when it is spoken, so only the phrase is stored.
 CONF_LLM_WAIT_FILLER_TEXT = "llm_wait_filler_text"
 DEFAULT_LLM_WAIT_FILLER_TEXT = "Okay, one moment."
+
+# English voice replies drop the Fahrenheit/Celsius scale ("79 degrees").
+# Default on, which is how the deployed build behaves; off keeps the scale
+# the model wrote ("79°F"). Typed and non-English replies never change.
+CONF_VOICE_OMIT_TEMP_UNIT = "voice_omit_temp_unit"
+DEFAULT_VOICE_OMIT_TEMP_UNIT = True
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
 # 'Listen for follow-up' modes. Stored under CONF_CONTINUE_CONVERSATION,
 # which held a bool until v0.9.55 — follow_up_mode() maps old installs

@@ -35,6 +35,7 @@ class _DeltaGate:
         lang: str = "en",
         voice_mode: bool = False,
         replaceable=None,  # Callable[[str], bool] | None
+        omit_temp_unit: bool = True,
     ) -> None:
         self._listener = listener
         # A sentence a check after the turn may replace ("I've noted that"
@@ -43,6 +44,7 @@ class _DeltaGate:
         self._replaceable = replaceable
         self._lang = lang
         self._voice = voice_mode
+        self._omit_temp_unit = omit_temp_unit
         self._buf = ""
         self._closed = False
         self._forwarded: list[str] = []
@@ -97,7 +99,7 @@ class _DeltaGate:
         s = _strip_narration(sentence, lang=self._lang)
         s = _strip_emoji(s)
         if self._voice:
-            s = _flatten_for_voice(s, self._lang)
+            s = _flatten_for_voice(s, self._lang, self._omit_temp_unit)
         s = s.strip()
         if not s:
             return

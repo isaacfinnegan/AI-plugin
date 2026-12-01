@@ -48,6 +48,8 @@ from ..const import (
     CONF_MAX_TOOL_ITERATIONS,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_SUMMARIZATION_ENABLED,
+    CONF_VOICE_OMIT_TEMP_UNIT,
+    DEFAULT_VOICE_OMIT_TEMP_UNIT,
     CONF_TOOL_ALARMS,
     CONF_TOOL_BROADCAST,
     CONF_TOOL_FIND_PHONE,
@@ -691,6 +693,14 @@ class Orchestrator(
         voice_mode: bool = on_satellite or bool(
             self._entry.options.get(CONF_VOICE_MODE, False)
         )
+        # Strict bool like cache_metrics: only a saved True (or the unsaved
+        # default, True) omits the scale.
+        omit_temp_unit: bool = (
+            self._entry.options.get(
+                CONF_VOICE_OMIT_TEMP_UNIT, DEFAULT_VOICE_OMIT_TEMP_UNIT
+            )
+            is True
+        )
         # Normalize HA's BCP-47 language ("de-DE", "fr-CA") to bare ISO 639-1.
         lang = (language or "en").split("-")[0].lower()
         # What this turn used, for the sidebar panel's activity list.
@@ -743,6 +753,7 @@ class Orchestrator(
             lang=lang,
             voice_mode=voice_mode,
             replaceable=_claim_a_check_may_replace,
+            omit_temp_unit=omit_temp_unit,
         )
         # v0.5.15: no more [HOME CONTEXT] YAML dump. Small LLMs drown in it and
         # hallucinate their way through inventory questions. The model instead
@@ -882,7 +893,9 @@ class Orchestrator(
                     "AI Plugin: shortcut hit for conv=%s", conversation_id
                 )
                 if voice_mode:
-                    shortcut_reply = _flatten_for_voice(shortcut_reply, lang)
+                    shortcut_reply = _flatten_for_voice(
+                        shortcut_reply, lang, omit_temp_unit
+                    )
                 await self._context_mgr.add_turn(
                     conversation_id, "assistant", shortcut_reply
                 )
@@ -1449,7 +1462,10 @@ class Orchestrator(
             stored_reply = _strip_emoji(stored_reply) or stored_reply
             stored_reply = _strip_filler_closing(stored_reply) or stored_reply
             if voice_mode:
-                stored_reply = _flatten_for_voice(stored_reply, lang) or stored_reply
+                stored_reply = (
+                    _flatten_for_voice(stored_reply, lang, omit_temp_unit)
+                    or stored_reply
+                )
 
             # TTS suppression for actuator tool calls — the visible/audible
             # change IS the confirmation. Speaking "OK lights on" while the
