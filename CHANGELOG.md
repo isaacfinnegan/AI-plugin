@@ -8,6 +8,31 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
+- **Optional voice prompt warm-up for OpenAI-compatible servers, and periodic refresh
+  (both off by default, independent).** Two Advanced settings:
+  *Warm OpenAI-compatible servers (not Ollama)* (`openai_warmup`) lets a non-Ollama
+  server (such as GMLX) be read the voice prompt and tool list ahead of the next voice
+  turn, after they changed, as Ollama already is; it only chooses the server type.
+  *Re-send voice prompt every (seconds, 0 = off)* (`voice_prompt_refresh_seconds`,
+  60 to 900) sends the unchanged head again once that long has passed since the model
+  last got it; it never selects a server type, and on a non-Ollama server does nothing
+  unless the first setting is on. Requests are one token (`max_tokens` 1, 30 s timeout
+  at most), only while voice is in use and idle, with no history, speaker or microphone
+  data, no tool run and the reply discarded. Failures back off (60 s doubling to 15 min,
+  exponent capped) and log only the error type. A server type the first probe could not
+  tell (timeout, refused connection, 408/429/5xx) is no longer taken to be "not Ollama"
+  for good: normal turns use the OpenAI path meanwhile, the probe is repeated every 30 s,
+  and a warm-up waits and retries. 429, 5xx and timeouts are retried; a permanent refusal
+  (HTTP 400 or 405) stops the warm-up until the agent is reconfigured. A read-in is cut off
+  after 45 s and cancelled by a real turn or on shutdown. A turn counts as running from
+  its first line to its end (so a read-in never starts during one, however long it runs,
+  and not for a head built while a turn began), and closing the agent waits (at most 5 s)
+  for an in-flight read-in to finish cancelling before the provider session is closed.
+  Nothing the server answers to a warm-up, including an Ollama HTTP 400, is logged or
+  carried in the error. Known limitation: the head is
+  built for an invented device id (`read-in`), so a voice turn with no device id (such as
+  a text-to-speech test call) can carry a different tool list and read the prompt itself. The model may be loaded and a request arriving during a
+  warm-up may wait; leave both off for paid hosted services.
 - **Optional cache metrics (off by default).** With *Log prompt-cache token counts* on
   (Advanced settings), successfully decoded OpenAI-compatible chat responses (such as
   GMLX responses) produce an INFO line with reported prompt, cached and completion token

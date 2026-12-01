@@ -201,6 +201,23 @@ DEFAULT_KEEP_ALIVE = ""
 CONF_CACHE_METRICS = "cache_metrics"
 DEFAULT_CACHE_METRICS = False
 
+# Two independent warm-up settings, both off or unchanged by default.
+#
+# openai_warmup: which backends may be warmed. Ollama always is. With this on,
+# an OpenAI-compatible server that is not Ollama (such as GMLX) is also sent
+# the voice prompt head (one-token reply cap) after it changed. Costs a request
+# and prompt tokens per change, and may load the model.
+CONF_OPENAI_WARMUP = "openai_warmup"
+DEFAULT_OPENAI_WARMUP = False
+# voice_prompt_refresh_seconds: when to send an UNCHANGED head again, for
+# whichever backend can be warmed. 0 = never (default); otherwise 60-900.
+# It does not choose a backend: on a non-Ollama server it does nothing
+# unless openai_warmup is also on.
+CONF_VOICE_PROMPT_REFRESH_SECONDS = "voice_prompt_refresh_seconds"
+DEFAULT_VOICE_PROMPT_REFRESH_SECONDS = 0
+VOICE_PROMPT_REFRESH_MIN_S = 60
+VOICE_PROMPT_REFRESH_MAX_S = 900
+
 # Per-message ha_local schema pruning. Off by default since v0.9.27: a
 # byte-stable tool list lets Ollama reuse its prompt prefix cache across
 # turns, which outweighs the few hundred tokens pruning saves.
