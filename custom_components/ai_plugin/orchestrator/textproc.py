@@ -244,7 +244,9 @@ def _flatten_for_voice(text: str, lang: str = "en") -> str:
     plain flowing prose. For English (`lang`, a language code such as
     "en" or "en-US") it also drops the Fahrenheit/Celsius designator from
     spoken temperatures; other languages keep their own wording untouched.
-    Markdown is stripped first so "**79**°F" reads as "79°F". Idempotent.
+    Markdown is stripped first so "**79**°F" reads as "79°F". Apply it once:
+    nested list markers ("- 1. item") lose one marker per pass, so callers
+    must not re-flatten text that is already formatted.
     """
     if not text:
         return text
