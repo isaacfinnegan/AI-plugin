@@ -30,7 +30,9 @@ from .const import (
     CONF_CONVERSATION_MEMORY,
     CONF_OFFLINE_FALLBACK,
     CONF_LLM_WAIT_FILLER,
+    CONF_LLM_WAIT_FILLER_TEXT,
     DEFAULT_LLM_WAIT_FILLER,
+    DEFAULT_LLM_WAIT_FILLER_TEXT,
     CONF_SELF_ECHO_FILTER,
     CONVERSATION_CLOSE_PHRASES,
     DEFAULT_FOLLOW_UP_DELAY,
@@ -454,6 +456,21 @@ async def async_setup_entry(
     # delayed microphone reopen after speaking the first question.
     hass.data.get(DOMAIN, {}).get(config_entry.entry_id, {})["conversation_entity"] = entity
     async_add_entities([entity])
+
+
+# HA's streaming TTS starts speaking once this many characters have arrived.
+_FILLER_STREAM_THRESHOLD = 61
+
+
+def _wait_filler(text: object) -> str:
+    """The configured waiting message, ready for the TTS stream.
+
+    Padded to the streaming threshold so it plays at once, and ended with a
+    blank line so Piper treats it as its own sentence before the answer.
+    """
+    phrase = text.strip() if isinstance(text, str) else ""
+    phrase = " ".join(phrase.split()) or DEFAULT_LLM_WAIT_FILLER_TEXT
+    return (phrase + " ").ljust(_FILLER_STREAM_THRESHOLD) + "\n\n"
 
 
 class AIPluginConversationEntity(conversation.ConversationEntity):
@@ -1099,7 +1116,9 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 # 61 characters clears HA's current streaming-TTS threshold.
                 # Do not use async_add_delta_content_stream here: it would put
                 # this preamble in the model-visible chat history.
-                filler = "One moment while I check that. ".ljust(61)
+                filler = _wait_filler(
+                    self._entry.options.get(CONF_LLM_WAIT_FILLER_TEXT)
+                )
                 delta_listener(chat_log, {
                     "role": "assistant",
                     "content": filler,

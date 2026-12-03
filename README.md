@@ -409,6 +409,7 @@ On a 7–12B model, latency is won or lost in three places:
 | Quiet gap before listening again | `0` s | Above 0, the plugin reopens the microphone itself once the room is quiet |
 | Enable thinking | off | Lets reasoning models emit chain-of-thought (slower; disables streaming) |
 | Speak a waiting message before LLM replies | off | Experimental voice-only preamble. It is sent through HA's streaming-TTS listener, not an announcement service, and never enters the model/chat history. It only runs when HA provides that listener for the active satellite pipeline. |
+| Waiting message | One moment while I check that. | What the waiting message says. Padding to HA's streaming threshold and a sentence break are added automatically. Empty uses the default. |
 | Max tool iterations | `10` | Cap on LLM↔tool round trips per turn |
 | Timeout | `30` s | Per LLM call. MCP tools have their own 15 s cap. |
 | Temperature / top_p / Max tokens | unset | Sampling. 1.0 / 0.4 / 512 recommended for gemma-4-12B. |

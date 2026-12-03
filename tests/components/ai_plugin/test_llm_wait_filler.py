@@ -4,7 +4,9 @@ from __future__ import annotations
 
 from unittest.mock import AsyncMock, MagicMock, patch
 
-from custom_components.ai_plugin.const import CONF_LLM_WAIT_FILLER
+import pytest
+
+from custom_components.ai_plugin.const import CONF_LLM_WAIT_FILLER, CONF_LLM_WAIT_FILLER_TEXT
 from custom_components.ai_plugin.orchestrator import core
 from custom_components.ai_plugin.exceptions import OrchestratorError
 
@@ -28,12 +30,15 @@ class _VoiceOrchestrator:
         return "The answer."
 
 
-def _entity(hass, *, enabled: bool, orchestrator):
+def _entity(hass, *, enabled: bool, orchestrator, text=None):
     from custom_components.ai_plugin.conversation import AIPluginConversationEntity
 
     entity = AIPluginConversationEntity.__new__(AIPluginConversationEntity)
     entity.hass = hass
-    entity._entry = _make_mock_entry({CONF_LLM_WAIT_FILLER: enabled})
+    options = {CONF_LLM_WAIT_FILLER: enabled}
+    if text is not None:
+        options[CONF_LLM_WAIT_FILLER_TEXT] = text
+    entity._entry = _make_mock_entry(options)
     entity._attr_unique_id = "test"
     entity._orchestrator = orchestrator
     entity._cancel_follow_up = MagicMock()
@@ -80,13 +85,14 @@ async def test_filler_is_one_transient_event_not_history_or_model_input(hass) ->
     assert [event[1] for event in events] == [
         {
             "role": "assistant",
-            "content": "One moment while I check that. ".ljust(61),
+            "content": ("One moment while I check that. ".ljust(61) + "\n\n"),
         },
     ]
     filler = events[0][1]
     assert filler["role"] == "assistant"
     assert filler["content"].startswith("One moment while I check that.")
-    assert len(filler["content"]) == 61
+    assert len(filler["content"]) == 63
+    assert filler["content"].endswith("\n\n")
     assert chat_log.content == [{"role": "assistant", "content": "The answer."}]
     assert chat_log.deltas == ["The answer."]
     # Although transient to ChatLog/model history, the audible filler is an
@@ -149,13 +155,13 @@ async def test_pipeline_listener_gets_filler_then_final_stream_ends(hass) -> Non
     assert [
         event["content"] for event in chat_log.pipeline_events if "content" in event
     ] == [
-        "One moment while I check that. ".ljust(61),
+        ("One moment while I check that. ".ljust(61) + "\n\n"),
         "The final answer.",
     ]
     assert chat_log.stream_finished is True
     assert chat_log.content == [{"role": "assistant", "content": "The final answer."}]
     assert entity._recent_replies_for("satellite-device") == [
-        "One moment while I check that. ".ljust(61), "The final answer."
+        ("One moment while I check that. ".ljust(61) + "\n\n"), "The final answer."
     ]
 
 
@@ -225,7 +231,7 @@ async def test_buffered_provider_error_reaches_the_same_tts_stream(hass) -> None
     error = result.response.speech["plain"]["speech"]
     assert "provider unavailable" in error
     assert [event.get("content") for event in chat_log.pipeline_events if "content" in event] == [
-        "One moment while I check that. ".ljust(61),
+        ("One moment while I check that. ".ljust(61) + "\n\n"),
         error,
     ]
     assert chat_log.content == [{"role": "assistant", "content": error}]
@@ -253,7 +259,7 @@ async def test_streaming_provider_final_is_not_duplicated_after_filler(hass) -> 
     assert chat_log.deltas == ["The streamed answer."]
     assert chat_log.content == [{"role": "assistant", "content": "The streamed answer."}]
     assert [event["content"] for event in events] == [
-        "One moment while I check that. ".ljust(61),
+        ("One moment while I check that. ".ljust(61) + "\n\n"),
     ]
 
 
@@ -325,3 +331,42 @@ async def test_orchestrator_hook_failure_does_not_block_llm() -> None:
 
     assert reply == "LLM answer."
     orch._provider.async_complete.assert_awaited_once()
+
+
+async def test_the_configured_wording_is_spoken(hass) -> None:
+    from homeassistant.components.conversation import ChatLog
+
+    entity = _entity(hass, enabled=True, orchestrator=_VoiceOrchestrator(), text="One moment sir.")
+    chat_log = ChatLog("filler-conversation")
+    events = []
+    chat_log.delta_listener = lambda log, delta: events.append(delta)
+
+    await entity._async_handle_message(_input(), chat_log)
+
+    assert events[0]["content"] == "One moment sir. ".ljust(61) + "\n\n"
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        (None, "One moment while I check that."),
+        ("", "One moment while I check that."),
+        ("   ", "One moment while I check that."),
+        (42, "One moment while I check that."),
+        ("  Hang on,\n  a second.  ", "Hang on, a second."),
+    ],
+)
+def test_the_wording_is_cleaned_and_padded(configured, expected) -> None:
+    from custom_components.ai_plugin.conversation import _wait_filler
+
+    filler = _wait_filler(configured)
+    assert filler.rstrip() == expected
+    assert filler.endswith("\n\n")
+    assert len(filler) >= 63
+
+
+def test_a_long_wording_is_kept_whole() -> None:
+    from custom_components.ai_plugin.conversation import _wait_filler
+
+    text = "Please give me a moment while I look that up in the house and on the web."
+    assert _wait_filler(text) == text + " \n\n"
