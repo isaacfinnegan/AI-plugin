@@ -246,6 +246,7 @@ async def test_the_weekday_the_user_said_wins_over_a_miscounted_date(exposed, da
     result = await async_add_event(
         hass, {"summary": "Going for a walk", "day": day}, THURSDAY,
         user_message="Add to my calendar an appointment on Saturday. Going for a walk.",
+        context=MEMBER_CTX,
     )
     assert result == "Added to Home: Going for a walk, Saturday 2026-11-14, all day."
 
@@ -265,7 +266,7 @@ async def test_the_weekday_the_user_said_wins_over_a_miscounted_date(exposed, da
 )
 async def test_weekdays_in_every_language(exposed, message, day, expected) -> None:
     hass = _home()
-    await async_add_event(hass, {"summary": "Dentist", "day": day}, THURSDAY, user_message=message)
+    await async_add_event(hass, {"summary": "Dentist", "day": day}, THURSDAY, user_message=message, context=MEMBER_CTX)
     assert _created(hass)["dtstart"] == expected
 
 
@@ -283,7 +284,7 @@ async def test_weekdays_in_every_language(exposed, message, day, expected) -> No
 )
 async def test_the_date_stays_when_no_single_weekday_was_said(exposed, message, summary) -> None:
     hass = _home()
-    await async_add_event(hass, {"summary": summary, "day": "tomorrow"}, THURSDAY, user_message=message)
+    await async_add_event(hass, {"summary": summary, "day": "tomorrow"}, THURSDAY, user_message=message, context=MEMBER_CTX)
     assert _created(hass)["dtstart"] == date(2026, 11, 13)
 # ── who may add: the original user's control permission and exposure ──────────
 

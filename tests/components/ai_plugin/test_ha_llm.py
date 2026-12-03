@@ -247,13 +247,17 @@ async def test_reading_the_built_in_tools_again_updates_the_routes() -> None:
     assert reg.is_home_assistant_tool("calendar_get_events")
 
 
-async def test_the_fallback_mcp_server_is_not_read_as_built_in() -> None:
+async def test_no_fallback_mcp_server_replaces_unreadable_built_in_tools() -> None:
+    """This fork never falls back to the configured HA MCP server (privilege
+    escalation): the built-in source stays, so a later refresh may recover it."""
     builtin = _builtin(ok=False)
     builtin.async_refresh_tools = AsyncMock(return_value=True)
     reg = MCPToolRegistry(
         [{"transport": "http", "url": "http://localhost:8123/api/mcp"}], builtin=builtin, own_hosts=OWN
     )
-    with patch.object(_MCPServerConnection, "async_start", AsyncMock()):
+    start = AsyncMock()
+    with patch.object(_MCPServerConnection, "async_start", start):
         await reg.async_setup()
+    start.assert_not_awaited()
     await reg.async_refresh_builtin()
-    builtin.async_refresh_tools.assert_not_awaited()
+    builtin.async_refresh_tools.assert_awaited_once()

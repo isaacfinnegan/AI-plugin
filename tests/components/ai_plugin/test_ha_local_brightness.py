@@ -598,7 +598,7 @@ async def test_a_lamp_is_found_by_its_alias(patched_registries) -> None:
     hass, ar_, er_, dr_ = _make_hass(areas, ents, states)
     patched_registries(ar_, er_, dr_)
 
-    await HALocalToolRegistry(hass)._set_brightness(command="set", level=60, name="bed left")
+    await HALocalToolRegistry(hass)._set_brightness(command="set", level=60, name="bed left", context=MEMBER_CTX)
     assert _calls(hass) == {60: ["light.nachttisch_links"]}
 
 
@@ -653,6 +653,7 @@ async def test_the_lights_named_in_the_words_are_set(patched_registries, said, l
     out = await reg.call_tool(
         "set_brightness", {"command": "set", "level": level},
         device_id="sat1", user_message=said,
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK"), out
     assert _calls(hass) == {level: lit}
@@ -673,6 +674,7 @@ async def test_without_a_name_the_whole_room_is_set(patched_registries, said) ->
     out = await reg.call_tool(
         "set_brightness", {"command": "set", "level": 40},
         device_id="sat1", user_message=said,
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK"), out
     assert _calls(hass) == {40: ["light.lamp_l", "light.lamp_r", "light.swirl"]}

@@ -7,6 +7,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from .shortcut_auth import MEMBER_CTX, install_auth  # noqa: E402
+
 from .test_conversation import _baseline_orch  # noqa: F401  # isort: skip (stubs HA first)
 
 from custom_components.ai_plugin.const import SYSTEM_PROMPT_DEFAULT, SYSTEM_PROMPT_VOICE
@@ -40,7 +42,9 @@ def _registry(stations=None, search_fails=False):
         return None
 
     hass.services.async_call = AsyncMock(side_effect=_call)
+    install_auth(hass)
     registry = HALocalToolRegistry(hass)
+    registry._is_exposed = MagicMock(return_value=True)
     registry._music_area = MagicMock(return_value=SimpleNamespace(name="kitchen"))
     registry._music_player_in_area = MagicMock(return_value=SPEAKER)
     return registry
@@ -75,7 +79,7 @@ def test_a_station_must_share_a_word_with_the_request() -> None:
 async def test_a_station_named_with_radio_plays_the_station_not_a_track() -> None:
     """Live 2026-11-18: "Play RTL radio." played a Tidal news jingle."""
     registry = _registry()
-    result = await registry._play_music("North radio", "kitchen")
+    result = await registry._play_music("North radio", "kitchen", context=MEMBER_CTX)
     assert result == f"OK — playing 'Hit Radio North' (radio) on {SPEAKER}."
     assert _searches(registry)[0].args[2]["media_type"] == ["radio"]
     assert _played(registry) == {
@@ -85,13 +89,13 @@ async def test_a_station_named_with_radio_plays_the_station_not_a_track() -> Non
 
 async def test_media_type_radio_without_the_word_still_searches_stations() -> None:
     registry = _registry()
-    await registry._play_music("Hit North", "kitchen", media_type="radio")
+    await registry._play_music("Hit North", "kitchen", media_type="radio", context=MEMBER_CTX)
     assert _played(registry)["media_id"] == "radiobrowser://radio/2"
 
 
 async def test_no_station_found_for_media_type_radio_plays_nothing() -> None:
     registry = _registry(stations=[])
-    result = await registry._play_music("South", "kitchen", media_type="radio")
+    result = await registry._play_music("South", "kitchen", media_type="radio", context=MEMBER_CTX)
     assert result.startswith("[No radio station found for 'South'")
     assert _played(registry) is None
 
@@ -105,13 +109,13 @@ async def test_the_word_radio_alone_asks_which_station() -> None:
 
 async def test_a_song_with_radio_in_its_name_still_plays_when_no_station_matches() -> None:
     registry = _registry(stations=[{"name": "Radio Paradise", "uri": "radiobrowser://radio/9"}])
-    await registry._play_music("Radio Ga Ga", "kitchen")
+    await registry._play_music("Radio Ga Ga", "kitchen", context=MEMBER_CTX)
     assert _played(registry) == {"media_id": "Radio Ga Ga", "media_type": "track", "radio_mode": True}
 
 
 async def test_a_failed_station_search_plays_the_words_as_asked() -> None:
     registry = _registry(search_fails=True)
-    await registry._play_music("North radio", "kitchen")
+    await registry._play_music("North radio", "kitchen", context=MEMBER_CTX)
     assert _played(registry)["media_id"] == "North radio"
 
 
@@ -143,7 +147,7 @@ async def test_a_station_is_searched_again_without_the_word_radio() -> None:
     """Live 2026-11-21: "Play BBC World Service Radio." found nothing,
     because no station of that name says "Radio"."""
     registry = _picky_registry()
-    result = await registry._play_music("World News Radio", "kitchen")
+    result = await registry._play_music("World News Radio", "kitchen", context=MEMBER_CTX)
     assert [c.args[2]["name"] for c in _searches(registry)] == ["World News Radio", "World News"]
     assert result == f"OK — playing 'World News' (radio) on {SPEAKER}."
 
@@ -151,14 +155,14 @@ async def test_a_station_is_searched_again_without_the_word_radio() -> None:
 async def test_a_dead_stream_falls_through_to_the_next_station() -> None:
     """Live 2026-11-21: the first BBC World Service entry answered 410 Gone."""
     registry = _picky_registry(dead={"radiobrowser://radio/dead"})
-    result = await registry._play_music("World News", "kitchen", media_type="radio")
+    result = await registry._play_music("World News", "kitchen", media_type="radio", context=MEMBER_CTX)
     assert result == f"OK — playing 'World News' (radio) on {SPEAKER}."
     assert _played(registry)["media_id"] == "radiobrowser://radio/live"
 
 
 async def test_when_no_stream_plays_the_user_is_told() -> None:
     registry = _picky_registry(dead={s["uri"] for s in WORLD})
-    result = await registry._play_music("World News", "kitchen", media_type="radio")
+    result = await registry._play_music("World News", "kitchen", media_type="radio", context=MEMBER_CTX)
     assert result.startswith("[No working stream found for 'World News'")
 
 
@@ -229,7 +233,7 @@ async def test_a_speaker_group_by_name_alias_or_sound(area, monkeypatch) -> None
     monkeypatch.setattr(
         media.er, "async_get", lambda _hass: SimpleNamespace(entities=entries), raising=False
     )
-    result = await registry._play_music("Hit North", area)
+    result = await registry._play_music("Hit North", area, context=MEMBER_CTX)
     assert result == f"OK — playing 'Hit North' (track) on {GROUP}."
 
 

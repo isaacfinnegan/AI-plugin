@@ -275,7 +275,7 @@ async def test_shortcut_reports_the_device_it_switched(patched):
     hass, ent_reg, dev_reg = _make_hass(ents)
     patched(hass, ent_reg, dev_reg)
     touched: list = []
-    result = await async_try_action_shortcut(hass, "turn on bed left", lang="en", touched=touched)
+    result = await async_try_action_shortcut(hass, "turn on bed left", lang="en", touched=touched, context=MEMBER_CTX)
     assert result == (True, "")
     assert touched == [("turn_on", "light.bed_left")]
 
@@ -319,7 +319,7 @@ async def test_text_chat_gets_a_confirmation_naming_the_device(patched, msg, lan
     ) if eid == "switch.printer" else None
     patched(hass, ent_reg, dev_reg)
 
-    result = await async_try_action_shortcut(hass, msg, lang=lang, confirm=True)
+    result = await async_try_action_shortcut(hass, msg, lang=lang, confirm=True, context=MEMBER_CTX)
 
     assert result == (True, expected)
 
@@ -329,7 +329,7 @@ async def test_a_satellite_still_gets_silence(patched):
     hass, ent_reg, dev_reg = _make_hass([TV()])
     patched(hass, ent_reg, dev_reg)
 
-    assert await async_try_action_shortcut(hass, "turn on the TV", lang="en") == (True, "")
+    assert await async_try_action_shortcut(hass, "turn on the TV", lang="en", context=MEMBER_CTX) == (True, "")
 
 
 # ── a mangled name that still points to one device of the room ───────────────
@@ -371,7 +371,7 @@ def _bedroom_hass(patched, monkeypatch, caller_area="bedroom"):
 )
 async def test_what_is_left_of_a_name_finds_the_rooms_lamp(patched, monkeypatch, msg, lang, service, eid):
     hass = _bedroom_hass(patched, monkeypatch)
-    result = await async_try_action_shortcut(hass, msg, lang=lang, device_id="sat1")
+    result = await async_try_action_shortcut(hass, msg, lang=lang, device_id="sat1", context=MEMBER_CTX)
     assert result == (True, "")
     assert _last_call(hass)[1:] == (service, eid)
 
@@ -381,7 +381,8 @@ async def test_a_room_named_in_the_words_is_the_scope(patched, monkeypatch):
     """From the hall, "left in the bedroom" is the bed lamp, not Hall Left."""
     hass = _bedroom_hass(patched, monkeypatch, caller_area="hall")
     result = await async_try_action_shortcut(
-        hass, "Turn off left in the bedroom", lang="en", device_id="sat1"
+        hass, "Turn off left in the bedroom", lang="en", device_id="sat1",
+        context=MEMBER_CTX,
     )
     assert result == (True, "")
     assert _last_call(hass)[2] == "light.lamp_l"

@@ -194,7 +194,7 @@ async def test_retry_releases_kept_resources_once_platforms_unload(world, caplog
     assert not turn.active
     assert hass.data[DOMAIN][entry.entry_id] is not kept
     # STT registers no entity unless voice ID is enabled, but its platform loads.
-    assert _loaded_platforms(hass, entry) == [("ai_task", 1), ("conversation", 1), ("stt", 0)]
+    assert _loaded_platforms(hass, entry) == [("ai_task", 1), ("binary_sensor", 2), ("conversation", 1), ("sensor", 4), ("stt", 0)]
 
     assert await hass.config_entries.async_unload(entry.entry_id)
     assert entry.entry_id not in hass.data[DOMAIN]

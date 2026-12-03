@@ -327,7 +327,8 @@ async def test_text_chat_confirms_a_room_sweep(patched):
     patched(hass, ent_reg, dev_reg, area_reg)
 
     result = await async_try_domain_sweep_shortcut(
-        hass, "turn off all lights in the kitchen", lang="en", confirm=True
+        hass, "turn off all lights in the kitchen", lang="en", confirm=True,
+        context=MEMBER_CTX,
     )
 
     assert result == (True, "OK, the lights in Kitchen are off.")

@@ -259,6 +259,7 @@ async def test_a_device_named_after_except_is_left_out_not_its_namesake_room(
     hass, reg = _lights_home(patched_registries)
     out = await reg.call_tool(
         "set_area_state", args, user_message="Switch on all lights except for entrance light.",
+        context=MEMBER_CTX,
     )
     assert _switched(hass) == [
         "light.ceiling", "light.flurlicht", "light.kitchen", "light.table_lamp",
@@ -271,6 +272,7 @@ async def test_lamp_and_light_are_the_same_word(patched_registries) -> None:
     await reg.call_tool(
         "set_area_state", {"area": "all", "domain": "light", "action": "turn_off"},
         user_message="Switch off all lamps except for the table light.",
+        context=MEMBER_CTX,
     )
     assert "light.table_lamp" not in _switched(hass)
     assert len(_switched(hass)) == 4
@@ -281,6 +283,7 @@ async def test_two_devices_can_be_left_out(patched_registries) -> None:
     await reg.call_tool(
         "set_area_state", {"area": "all", "domain": "light", "action": "turn_on"},
         user_message="Turn on all lights except the table lamp and the entrance light.",
+        context=MEMBER_CTX,
     )
     assert _switched(hass) == ["light.ceiling", "light.flurlicht", "light.kitchen"]
 
@@ -290,6 +293,7 @@ async def test_a_name_that_is_also_a_room_means_the_room(patched_registries) -> 
     await reg.call_tool(
         "set_area_state", {"area": "all", "domain": "light", "action": "turn_on"},
         user_message="Turn on all lights except the kitchen.",
+        context=MEMBER_CTX,
     )
     assert _switched(hass) == ["light.entrance_light", "light.flurlicht", "light.table_lamp"]
 
@@ -300,6 +304,7 @@ async def test_a_room_after_except_still_leaves_the_room_out(patched_registries)
         "set_area_state",
         {"area": "all", "domain": "light", "action": "turn_on", "except_area": "Aisle"},
         user_message="Turn on all lights except in the entrance.",
+        context=MEMBER_CTX,
     )
     assert "light.flurlicht" not in _switched(hass)
     assert "light.entrance_light" in _switched(hass)
@@ -331,6 +336,7 @@ async def test_the_lights_the_words_name_are_switched_not_the_room(patched_regis
     out = await reg._set_area_state(
         area="Bedroom", domain="light", action="turn_off",
         named_text="Turn off the bed lights in the bedroom.",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK"), out
     assert _switched(hass) == ["light.lamp_l", "light.lamp_r"]
@@ -342,6 +348,7 @@ async def test_the_room_alone_still_means_all_its_lights(patched_registries) -> 
         hass.services.async_call.reset_mock()
         out = await reg._set_area_state(
             area="Bedroom", domain="light", action="turn_off", named_text=said,
+            context=MEMBER_CTX,
         )
         assert out.startswith("OK"), out
         assert _switched(hass) == ["light.lamp_l", "light.lamp_r", "light.main"], said
@@ -352,6 +359,7 @@ async def test_all_lights_through_the_dispatcher_ignores_the_words(patched_regis
     out = await reg.call_tool(
         "set_area_state", {"area": "Bedroom", "domain": "light", "action": "turn_off"},
         user_message="Turn off all the bed lights in the bedroom.",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK"), out
     assert _switched(hass) == ["light.lamp_l", "light.lamp_r", "light.main"]
@@ -374,6 +382,7 @@ async def test_a_room_alias_takes_out_the_phrase_not_its_words(patched_registrie
     out = await reg._set_area_state(
         area="bedroom", domain="light", action="turn_off",
         named_text="Turn off the bed lights in the bedroom.",
+        context=MEMBER_CTX,
     )
     assert out.startswith("OK"), out
     assert _switched(hass) == ["light.lamp_l", "light.lamp_r"]
@@ -382,5 +391,6 @@ async def test_a_room_alias_takes_out_the_phrase_not_its_words(patched_registrie
     await reg._set_area_state(
         area="bedroom", domain="light", action="turn_off",
         named_text="Turn off the bed room lights.",
+        context=MEMBER_CTX,
     )
     assert _switched(hass) == ["light.lamp_l", "light.lamp_r", "light.main"]
