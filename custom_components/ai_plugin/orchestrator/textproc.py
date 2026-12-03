@@ -200,13 +200,31 @@ _MD_BULLET_RE = re.compile(r"^\s*(?:[-*•]|\d+\.)\s+", re.MULTILINE)
 
 _MD_HEADING_RE = re.compile(r"^\s*#{1,6}\s+", re.MULTILINE)
 
-def _flatten_for_voice(text: str) -> str:
+# Spoken English temperatures drop the scale: "79°F" / "79 degrees F" ->
+# "79 degrees". Requires a digit and an explicit degree marker, because a bare
+# "C" or "F" can mean something else ("5 F-16s", "Fahrenheit 451", "vitamin C").
+# English only: the inserted word is English, so other languages are left as
+# the model wrote them (see _flatten_for_voice).
+_VOICE_TEMPERATURE_RE = re.compile(
+    r"(?<=\d)(?:\s*°\s*|(\s+degrees?)\s+)(?:fahrenheit|celsius|[fc])(?![\w-])",
+    re.IGNORECASE,
+)
+
+def _flatten_for_voice(
+    text: str, lang: str = "en", omit_temp_unit: bool = True
+) -> str:
     """Strip markdown + collapse newlines for voice TTS.
 
     Multi-line replies with bullets or **bold** read poorly via TTS
     ("asterisk asterisk Title asterisk asterisk") and may interact badly
     with announce-style media routing. Voice-mode replies should be
-    plain flowing prose. Idempotent.
+    plain flowing prose. For English (`lang`, a language code such as
+    "en" or "en-US") it also drops the Fahrenheit/Celsius designator from
+    spoken temperatures; other languages keep their own wording untouched.
+    Markdown is stripped first so "**79**°F" reads as "79°F". Apply it once:
+    nested list markers ("- 1. item") lose one marker per pass, so callers
+    must not re-flatten text that is already formatted. With
+    `omit_temp_unit` False the designator is kept ("79°F").
     """
     if not text:
         return text
@@ -216,6 +234,10 @@ def _flatten_for_voice(text: str) -> str:
     cleaned = _MD_BULLET_RE.sub("", cleaned)
     # Collapse newlines into sentence breaks
     cleaned = re.sub(r"\n+", " ", cleaned)
+    if omit_temp_unit and (lang or "en").split("-")[0].split("_")[0].lower() == "en":
+        cleaned = _VOICE_TEMPERATURE_RE.sub(
+            lambda m: m.group(1) or " degrees", cleaned
+        )
     cleaned = re.sub(r"\s{2,}", " ", cleaned)
     return cleaned.strip()
 

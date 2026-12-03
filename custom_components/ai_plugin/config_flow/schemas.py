@@ -35,6 +35,9 @@ from ..const import (
     CONF_MAX_RESULTS,
     CONF_MAX_TOKENS,
     CONF_MAX_TOOL_ITERATIONS,
+    CONF_CACHE_METRICS,
+    CONF_OPENAI_WARMUP,
+    CONF_VOICE_PROMPT_REFRESH_SECONDS,
     CONF_KEEP_ALIVE,
     CONF_LLM_WAIT_FILLER,
     CONF_PRUNE_TOOL_SCHEMAS,
@@ -48,6 +51,7 @@ from ..const import (
     CONF_TEMPERATURE,
     CONF_TOP_P,
     CONF_VOICE_MODE,
+    CONF_VOICE_OMIT_TEMP_UNIT,
     CONF_WEB_SEARCH_BACKEND,
     CONF_WEB_SEARCH_ENABLED,
     FEATURE_TOOLS,
@@ -63,8 +67,13 @@ from ..const import (
     DEFAULT_LOCATION_BIAS,
     DEFAULT_MAX_RESULTS,
     DEFAULT_MAX_TOOL_ITERATIONS,
+    DEFAULT_CACHE_METRICS,
+    DEFAULT_OPENAI_WARMUP,
+    DEFAULT_VOICE_PROMPT_REFRESH_SECONDS,
+    VOICE_PROMPT_REFRESH_MAX_S,
     DEFAULT_KEEP_ALIVE,
     DEFAULT_LLM_WAIT_FILLER,
+    DEFAULT_VOICE_OMIT_TEMP_UNIT,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_SELF_ECHO_FILTER,
@@ -238,6 +247,12 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 default=current.get(CONF_VOICE_MODE, DEFAULT_VOICE_MODE),
             ): selector.BooleanSelector(),
             vol.Optional(
+                CONF_VOICE_OMIT_TEMP_UNIT,
+                default=current.get(
+                    CONF_VOICE_OMIT_TEMP_UNIT, DEFAULT_VOICE_OMIT_TEMP_UNIT
+                ),
+            ): selector.BooleanSelector(),
+            vol.Optional(
                 CONF_LLM_WAIT_FILLER,
                 default=current.get(CONF_LLM_WAIT_FILLER, DEFAULT_LLM_WAIT_FILLER),
             ): selector.BooleanSelector(),
@@ -295,6 +310,28 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 CONF_KEEP_ALIVE,
                 description={"suggested_value": current.get(CONF_KEEP_ALIVE, DEFAULT_KEEP_ALIVE)},
             ): selector.TextSelector(),
+            vol.Optional(
+                CONF_CACHE_METRICS,
+                default=current.get(CONF_CACHE_METRICS, DEFAULT_CACHE_METRICS),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_OPENAI_WARMUP,
+                default=current.get(CONF_OPENAI_WARMUP, DEFAULT_OPENAI_WARMUP),
+            ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_VOICE_PROMPT_REFRESH_SECONDS,
+                default=current.get(
+                    CONF_VOICE_PROMPT_REFRESH_SECONDS, DEFAULT_VOICE_PROMPT_REFRESH_SECONDS
+                ),
+            ): selector.NumberSelector(
+                selector.NumberSelectorConfig(
+                    min=0,
+                    max=VOICE_PROMPT_REFRESH_MAX_S,
+                    step=30,
+                    mode=selector.NumberSelectorMode.BOX,
+                    unit_of_measurement="s",
+                )
+            ),
             vol.Optional(
                 CONF_PRUNE_TOOL_SCHEMAS,
                 default=current.get(CONF_PRUNE_TOOL_SCHEMAS, DEFAULT_PRUNE_TOOL_SCHEMAS),

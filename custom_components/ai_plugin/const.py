@@ -72,6 +72,12 @@ CONF_VOICE_MODE = "voice_mode"
 # conversation history. It requires HA streaming TTS and satellite support.
 CONF_LLM_WAIT_FILLER = "llm_wait_filler"
 DEFAULT_LLM_WAIT_FILLER = False
+
+# English voice replies drop the Fahrenheit/Celsius scale ("79 degrees").
+# Default on, which is how the deployed build behaves; off keeps the scale
+# the model wrote ("79°F"). Typed and non-English replies never change.
+CONF_VOICE_OMIT_TEMP_UNIT = "voice_omit_temp_unit"
+DEFAULT_VOICE_OMIT_TEMP_UNIT = True
 CONF_CONTINUE_CONVERSATION = "continue_conversation"
 # 'Listen for follow-up' modes. Stored under CONF_CONTINUE_CONVERSATION,
 # which held a bool until v0.9.55 — follow_up_mode() maps old installs
@@ -195,6 +201,28 @@ CONF_MAX_TOKENS = "max_tokens"  # 0 = omit (unlimited)
 # OLLAMA_KEEP_ALIVE env var. Ignored by non-Ollama backends.
 CONF_KEEP_ALIVE = "keep_alive"
 DEFAULT_KEEP_ALIVE = ""
+
+# Opt-in, off by default: log the numeric token counts (prompt, cached,
+# completion) the server reports for each OpenAI-compatible request.
+CONF_CACHE_METRICS = "cache_metrics"
+DEFAULT_CACHE_METRICS = False
+
+# Two independent warm-up settings, both off or unchanged by default.
+#
+# openai_warmup: which backends may be warmed. Ollama always is. With this on,
+# an OpenAI-compatible server that is not Ollama (such as GMLX) is also sent
+# the voice prompt head (one-token reply cap) after it changed. Costs a request
+# and prompt tokens per change, and may load the model.
+CONF_OPENAI_WARMUP = "openai_warmup"
+DEFAULT_OPENAI_WARMUP = False
+# voice_prompt_refresh_seconds: when to send an UNCHANGED head again, for
+# whichever backend can be warmed. 0 = never (default); otherwise 60-900.
+# It does not choose a backend: on a non-Ollama server it does nothing
+# unless openai_warmup is also on.
+CONF_VOICE_PROMPT_REFRESH_SECONDS = "voice_prompt_refresh_seconds"
+DEFAULT_VOICE_PROMPT_REFRESH_SECONDS = 0
+VOICE_PROMPT_REFRESH_MIN_S = 60
+VOICE_PROMPT_REFRESH_MAX_S = 900
 
 # Per-message ha_local schema pruning. Off by default since v0.9.27: a
 # byte-stable tool list lets Ollama reuse its prompt prefix cache across

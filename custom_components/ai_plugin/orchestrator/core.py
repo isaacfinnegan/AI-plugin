@@ -48,6 +48,8 @@ from ..const import (
     CONF_MAX_TOOL_ITERATIONS,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_SUMMARIZATION_ENABLED,
+    CONF_VOICE_OMIT_TEMP_UNIT,
+    DEFAULT_VOICE_OMIT_TEMP_UNIT,
     CONF_TOOL_ALARMS,
     CONF_TOOL_BROADCAST,
     CONF_TOOL_FIND_PHONE,
@@ -598,6 +600,35 @@ class Orchestrator(
     ) -> str:
         """Process a user message and return the assistant's reply.
 
+        The whole turn is counted as running (see _turn_begin), from its
+        first line, so a prompt read-in never starts or goes on during it.
+        """
+        self._turn_begin()
+        try:
+            return await self._process_turn(
+                message,
+                conversation_id,
+                language,
+                device_id,
+                user_id,
+                on_delta,
+                on_llm_start,
+            )
+        finally:
+            self._turn_end()
+
+    async def _process_turn(
+        self,
+        message: str,
+        conversation_id: str,
+        language: str,
+        device_id: str | None = None,
+        user_id: str | None = None,
+        on_delta=None,
+        on_llm_start=None,
+    ) -> str:
+        """The turn itself; see async_process.
+
         Args:
             message: The user's text input.
             conversation_id: Stable ID for this conversation thread.
@@ -622,6 +653,14 @@ class Orchestrator(
         # that want the compact prompt always.
         voice_mode: bool = self._is_voice_device(device_id) or bool(
             self._entry.options.get(CONF_VOICE_MODE, False)
+        )
+        # Strict bool like cache_metrics: only a saved True (or the unsaved
+        # default, True) omits the scale.
+        omit_temp_unit: bool = (
+            self._entry.options.get(
+                CONF_VOICE_OMIT_TEMP_UNIT, DEFAULT_VOICE_OMIT_TEMP_UNIT
+            )
+            is True
         )
         # Normalize HA's BCP-47 language ("de-DE", "fr-CA") to bare ISO 639-1.
         lang = (language or "en").split("-")[0].lower()
@@ -665,6 +704,7 @@ class Orchestrator(
             on_delta if stream_safe else None,
             lang=lang,
             voice_mode=voice_mode,
+            omit_temp_unit=omit_temp_unit,
         )
         # v0.5.15: no more [HOME CONTEXT] YAML dump. Small LLMs drown in it and
         # hallucinate their way through inventory questions. The model instead
@@ -737,6 +777,10 @@ class Orchestrator(
                 _LOGGER.info(
                     "AI Plugin: shortcut hit for conv=%s", conversation_id
                 )
+                if voice_mode:
+                    shortcut_reply = _flatten_for_voice(
+                        shortcut_reply, lang, omit_temp_unit
+                    )
                 await self._context_mgr.add_turn(
                     conversation_id, "assistant", shortcut_reply
                 )
@@ -1277,7 +1321,10 @@ class Orchestrator(
             stored_reply = _strip_emoji(stored_reply) or stored_reply
             stored_reply = _strip_filler_closing(stored_reply) or stored_reply
             if voice_mode:
-                stored_reply = _flatten_for_voice(stored_reply) or stored_reply
+                stored_reply = (
+                    _flatten_for_voice(stored_reply, lang, omit_temp_unit)
+                    or stored_reply
+                )
 
             # TTS suppression for actuator tool calls — the visible/audible
             # change IS the confirmation. Speaking "OK lights on" while the
@@ -2442,6 +2489,9 @@ class Orchestrator(
 
     async def async_close(self) -> None:
         """Close provider/tool sessions and cancel background work."""
+        # The read-in first, and waited for: its request must be gone before
+        # the session it uses is closed.
+        await self._async_stop_warmup()
         for task in list(getattr(self, "_bg_tasks", ())):
             task.cancel()
         if self._web_search is not None:

@@ -34,10 +34,12 @@ class _DeltaGate:
         listener,  # Callable[[str], None] | None
         lang: str = "en",
         voice_mode: bool = False,
+        omit_temp_unit: bool = True,
     ) -> None:
         self._listener = listener
         self._lang = lang
         self._voice = voice_mode
+        self._omit_temp_unit = omit_temp_unit
         self._buf = ""
         self._closed = False
         self._forwarded: list[str] = []
@@ -90,7 +92,7 @@ class _DeltaGate:
         s = _strip_narration(sentence, lang=self._lang)
         s = _strip_emoji(s)
         if self._voice:
-            s = _flatten_for_voice(s)
+            s = _flatten_for_voice(s, self._lang, self._omit_temp_unit)
         s = s.strip()
         if not s:
             return
