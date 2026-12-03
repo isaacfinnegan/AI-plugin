@@ -31,7 +31,7 @@ TOOL_SCHEMA: dict[str, Any] = {
         "name": TOOL_NAME,
         "description": (
             "Add an event to a calendar: 'put the dentist on my calendar for "
-            "Friday at 10'. To read a calendar use get_events."
+            "Friday at 10'. To read a calendar use get_calendar_events."
         ),
         "parameters": {
             "type": "object",
@@ -381,3 +381,161 @@ async def async_remove_event(
         return f"[Not removed from {name}: {exc}]"
     only = " (only this time; it still repeats)" if recurrence_id else ""
     return f"Removed from {name}: {event.summary}, {_when(event)}{only}."
+
+
+# ── Reading ───────────────────────────────────────────────────────────────────
+#
+# Home Assistant's own calendar tool (get_events) reads one calendar at a time
+# and only for "today" (from now) or "week" (the next seven days). Asked what
+# is on tomorrow, the model fetched today and read it out as tomorrow's
+# (2026-12-03, three times in a row). This tool reads every exposed calendar
+# for the exact days asked, whole days, and labels each event with its own
+# date, so nothing can move to another day.
+
+READ_TOOL_NAME = "get_calendar_events"
+_MAX_DAYS = 31
+_MAX_EVENTS = 40
+
+READ_TOOL_SCHEMA: dict[str, Any] = {
+    "type": "function",
+    "function": {
+        "name": READ_TOOL_NAME,
+        "description": (
+            "Read what is on the calendars for a day or a span of days: 'what's on "
+            "today', 'anything tomorrow', 'what do I have on Friday', 'this "
+            "weekend', 'next week', 'when is the dentist'. Reads every calendar "
+            "shared with you unless the user named one. Each event comes with "
+            "its own date: say only the events of the day asked about."
+        ),
+        "parameters": {
+            "type": "object",
+            "properties": {
+                "day": {
+                    "type": "string",
+                    "description": (
+                        "First day: 'today', 'tomorrow', a weekday such as "
+                        "'friday', or YYYY-MM-DD. Default today."
+                    ),
+                },
+                "days": {
+                    "type": "integer",
+                    "description": (
+                        "How many days from 'day', 1 to 31. Default 1. A weekend "
+                        "is day 'saturday', days 2; 'next week' is 7; to find "
+                        "when something is, use 14."
+                    ),
+                },
+                "calendar": {
+                    "type": "string",
+                    "description": "Calendar name, only when the user named one.",
+                },
+            },
+            "required": [],
+        },
+    },
+}
+
+
+def _readable_calendars(hass) -> list[tuple[str, str]]:
+    """(entity_id, name) of every calendar exposed to Assist."""
+    from ..shortcuts import registry  # noqa: PLC0415
+
+    return [
+        (state.entity_id, state.attributes.get("friendly_name") or state.entity_id)
+        for state in hass.states.async_all("calendar")
+        if registry.is_exposed(hass, state.entity_id)
+    ]
+
+
+def _event_line(event, calendar: str, multi: bool, tz) -> str:
+    start, end = event.start, event.end
+    if isinstance(start, datetime):
+        start = start.astimezone(tz)
+        if isinstance(end, datetime):
+            end = end.astimezone(tz)
+        when = f"{start.strftime('%A')} {start.date().isoformat()} {start.strftime('%H:%M')}"
+        if isinstance(end, datetime) and end > start:
+            when += f"-{end.strftime('%H:%M')}"
+    else:
+        when = f"{start.strftime('%A')} {start.isoformat()} all day"
+        if end and (end - start).days > 1:
+            last = end - timedelta(days=1)
+            when += f" (until {last.strftime('%A')} {last.isoformat()})"
+    line = f"{when}: {event.summary or '(no title)'}"
+    if getattr(event, "location", None):
+        line += f" at {event.location}"
+    if multi:
+        line += f" [{calendar}]"
+    return line
+
+
+async def async_read_events(
+    hass,
+    arguments: dict[str, Any],
+    now: datetime,
+) -> str:
+    """The events of the days asked, from every exposed calendar. Never raises."""
+    calendars = _readable_calendars(hass)
+    if not calendars:
+        return (
+            "[No calendar is available to you. Tell the user a calendar has to be "
+            "exposed to Assist first.]"
+        )
+    wanted = str(arguments.get("calendar") or "").strip().lower()
+    if wanted:
+        named = [c for c in calendars if wanted in c[1].lower() or wanted == c[0]]
+        if not named:
+            names = ", ".join(name for _, name in calendars)
+            return f"[No calendar called {arguments.get('calendar')!r}. The calendars are: {names}.]"
+        calendars = named
+    try:
+        first = parse_day(arguments.get("day") or "today", now.date())
+    except WhenError as exc:
+        return f"[Not read: {exc}]"
+    try:
+        days = int(arguments.get("days") or 1)
+    except (TypeError, ValueError):
+        days = 1
+    days = max(1, min(days, _MAX_DAYS))
+    start = datetime.combine(first, time.min, tzinfo=now.tzinfo)
+    end = start + timedelta(days=days)
+    last = first + timedelta(days=days - 1)
+    span = (
+        f"{first.strftime('%A')} {first.isoformat()}"
+        if days == 1
+        else f"{first.strftime('%A')} {first.isoformat()} to {last.strftime('%A')} {last.isoformat()}"
+    )
+
+    found = []  # (sort key, line)
+    failed = []
+    for entity_id, name in calendars:
+        entity = hass.data["calendar"].get_entity(entity_id)
+        if entity is None:
+            failed.append(name)
+            continue
+        try:
+            events = await entity.async_get_events(hass, start, end)
+        except Exception:  # noqa: BLE001
+            _LOGGER.exception("AI Plugin: reading %s failed", entity_id)
+            failed.append(name)
+            continue
+        for ev in events:
+            s = ev.start
+            if isinstance(s, datetime):
+                local = s.astimezone(now.tzinfo)
+                key = (local.date(), 1, local.time())
+            else:
+                key = (s, 0, time.min)
+            found.append((key, _event_line(ev, name, len(calendars) > 1, now.tzinfo)))
+
+    found.sort(key=lambda f: f[0])
+    names = ", ".join(name for _, name in calendars)
+    if not found:
+        text = f"Nothing on the calendars ({names}) for {span}."
+    else:
+        listed = "\n".join(line for _, line in found[:_MAX_EVENTS])
+        more = f"\n(and {len(found) - _MAX_EVENTS} more)" if len(found) > _MAX_EVENTS else ""
+        text = f"Events for {span}, from {names}:\n{listed}{more}"
+    if failed:
+        text += f"\n[Could not read: {', '.join(failed)}.]"
+    return text

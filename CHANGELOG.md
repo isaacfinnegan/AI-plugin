@@ -8,6 +8,13 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 
 ### Added
 
+- **Calendar reading for the days asked.** A new `get_calendar_events` tool reads every
+  calendar exposed to Assist for a given day or span of days (today, tomorrow, a weekday,
+  a date, a weekend or a week), whole days, sorted, with each event's own date. Asked
+  what was on tomorrow, the model used Home Assistant's calendar tool, which can only
+  read today from now or the next seven days, and read today's events out as
+  tomorrow's. That tool is left out while this one is on; switching *Calendar* off
+  under Tools brings it back.
 - **Optional voice prompt warm-up for OpenAI-compatible servers, and periodic refresh
   (both off by default, independent).** Two Advanced settings:
   *Warm OpenAI-compatible servers (not Ollama)* (`openai_warmup`) lets a non-Ollama

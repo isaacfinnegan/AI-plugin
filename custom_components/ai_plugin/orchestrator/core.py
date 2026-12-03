@@ -115,7 +115,10 @@ from ..tools.calendar_events import (
     TOOL_SCHEMA as CALENDAR_SCHEMA,
     REMOVE_TOOL_NAME as CALENDAR_REMOVE_TOOL,
     REMOVE_TOOL_SCHEMA as CALENDAR_REMOVE_SCHEMA,
+    READ_TOOL_NAME as CALENDAR_READ_TOOL,
+    READ_TOOL_SCHEMA as CALENDAR_READ_SCHEMA,
     async_add_event,
+    async_read_events,
     async_remove_event,
 )
 from ..tools.ha_local.schemas import MOVE_MUSIC_SCHEMA, TOOLS_THE_PLUGIN_COVERS
@@ -321,7 +324,11 @@ _BROADCAST_ANSWER_S = 60.0
 # nor scripts the user exposed.
 _HOME_ASSISTANT_BUILTIN_TOOLS = frozenset({
     "GetLiveContext", "GetDateTime", "todo_get_items", "calendar_get_events",
+    "get_events",
 })
+# Home Assistant's calendar read, under the names the model may be shown it by
+# (its namespace is dropped unless that would clash).
+HA_CALENDAR_READ_TOOLS = frozenset({"get_events", "calendar__get_events", "calendar_get_events"})
 
 
 def _broadcast_words(message: str) -> str:
@@ -598,11 +605,22 @@ class Orchestrator(
                     " For every room use HassBroadcast.", ""
                 )
             tool_schemas = [
-                *tool_schemas, *SCHEDULER_TOOL_SCHEMAS, CALENDAR_SCHEMA,
-                CALENDAR_REMOVE_SCHEMA, tell,
+                *tool_schemas, *SCHEDULER_TOOL_SCHEMAS, CALENDAR_READ_SCHEMA,
+                CALENDAR_SCHEMA, CALENDAR_REMOVE_SCHEMA, tell,
                 MOVE_MUSIC_SCHEMA,
             ]
         off = self._tools_off()
+        if CALENDAR_READ_TOOL in {
+            s.get("function", {}).get("name") for s in tool_schemas
+        } and CALENDAR_READ_TOOL not in off:
+            # Home Assistant's own calendar read covers only "today" (from now)
+            # or the next seven days, one calendar at a time; the model read
+            # today's events out as tomorrow's (2026-12-03). Ours reads the
+            # exact days from every exposed calendar.
+            tool_schemas = [
+                s for s in tool_schemas
+                if s.get("function", {}).get("name") not in HA_CALENDAR_READ_TOOLS
+            ]
         if off:
             tool_schemas = [
                 s for s in tool_schemas if s.get("function", {}).get("name") not in off
@@ -2288,6 +2306,8 @@ class Orchestrator(
         if builtin and name == "move_music" and self._ha_local is not None:
             area = self._move_destination(arguments.get("area") or "", user_message, device_id)
             return await self._ha_local.move_music(area, device_id)
+        if builtin and name == CALENDAR_READ_TOOL and getattr(self, "_scheduler", None) is not None:
+            return await async_read_events(self._hass, arguments, self._scheduler.now())
         if builtin and name == CALENDAR_TOOL and getattr(self, "_scheduler", None) is not None:
             return await async_add_event(
                 self._hass, arguments, self._scheduler.now(),
@@ -2599,7 +2619,7 @@ class Orchestrator(
             *(ha_local.tool_names if ha_local is not None else ()),
             *SCHEDULER_TOOL_NAMES, *MEMORY_TOOL_NAMES,
             VOICE_ENROLL_TOOL, RING_PHONE_TOOL, CALENDAR_TOOL, CALENDAR_REMOVE_TOOL,
-            TELL_TOOL, "move_music", "web_search", "browse_url",
+            CALENDAR_READ_TOOL, TELL_TOOL, "move_music", "web_search", "browse_url",
         } - self._tools_off()
         for m in tool_msgs:
             for tc in m.get("tool_calls") or []:

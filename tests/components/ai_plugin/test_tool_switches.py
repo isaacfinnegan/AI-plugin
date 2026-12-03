@@ -42,7 +42,8 @@ def test_the_feature_tool_names_are_the_real_ones() -> None:
     assert tools[c.CONF_TOOL_TIMERS] < LOCAL_NAMES
     assert tools[c.CONF_TOOL_ALARMS] == SCHEDULER_NAMES
     assert tools[c.CONF_TOOL_CALENDAR] == {
-        calendar_events.TOOL_NAME, calendar_events.REMOVE_TOOL_NAME,
+        calendar_events.READ_TOOL_NAME, calendar_events.TOOL_NAME,
+        calendar_events.REMOVE_TOOL_NAME,
     }
     assert tools[c.CONF_TOOL_MESSAGES] == {tell.TOOL_NAME}
     assert tools[c.CONF_TOOL_BROADCAST] == {tell.BROADCAST_TOOL_NAME}

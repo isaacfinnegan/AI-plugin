@@ -169,7 +169,9 @@ FEATURE_TOOLS: dict[str, frozenset[str]] = {
         "set_alarm", "set_reminder", "schedule_action", "list_scheduled",
         "cancel_scheduled",
     }),
-    CONF_TOOL_CALENDAR: frozenset({"add_calendar_event", "remove_calendar_event"}),
+    CONF_TOOL_CALENDAR: frozenset({
+        "get_calendar_events", "add_calendar_event", "remove_calendar_event",
+    }),
     CONF_TOOL_MESSAGES: frozenset({"tell"}),
     # Home Assistant's own announcement tool, which the plugin answers itself.
     # Off, it is left out too, so an announcement goes to the user's own tool.
@@ -337,6 +339,7 @@ _SCHEDULE_RULES = (
     "- 'move the music to the bedroom', 'take this to the kitchen': move_music(area: 'bedroom').\n"
     "- 'turn off the lights in 30 minutes': schedule_action(command: 'turn off the lights', in_minutes: 30). 'at 10 dim the lights': schedule_action(command: 'dim the lights', at: '22:00'). Never do it now and never start a timer for it.\n"
     "- 'what alarms do I have': list_scheduled. 'cancel my alarm': cancel_scheduled(kind: 'alarm').\n"
+    "- 'what's on the calendar tomorrow', 'what do I have on Friday', 'anything this weekend': get_calendar_events(day: 'tomorrow'), (day: 'friday'), (day: 'saturday', days: 2). Alarms and reminders are not the calendar.\n"
     "- 'put the dentist on my calendar for Friday at 10': add_calendar_event(summary: 'Dentist', day: 'friday', at: '10:00'). 'note the birthday of Anna on 1 October': add_calendar_event(summary: 'Birthday of Anna', day: that date as YYYY-MM-DD); it repeats every year on its own. 'cancel the dentist on Friday': remove_calendar_event(summary: 'Dentist', day: 'friday').\n"
     "- Say what these tools answered in one sentence. Only say it is set after the tool answered so.\n"
 )

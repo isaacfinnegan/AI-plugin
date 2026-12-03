@@ -279,7 +279,7 @@ With voice recognition on, music that wakes a satellite by mistake gets no answe
 
 ### Calendar entries
 
-*"Put the dentist on my calendar for Friday at 10"* adds an event, one hour long unless you say otherwise, or all day if you give no time. A birthday repeats every year on its own, and *"every week"* or *"every month"* works too. A one-off date that has already passed is refused rather than added out of sight. It only uses calendars that are **exposed to Assist** and accept new events, such as a Local Calendar. With several, it asks which. If none qualifies it says so. Reading a calendar comes from Home Assistant's own tools and works the same way.
+*"Put the dentist on my calendar for Friday at 10"* adds an event, one hour long unless you say otherwise, or all day if you give no time. A birthday repeats every year on its own, and *"every week"* or *"every month"* works too. A one-off date that has already passed is refused rather than added out of sight. It only uses calendars that are **exposed to Assist** and accept new events, such as a Local Calendar. With several, it asks which. If none qualifies it says so. *"What's on the calendar tomorrow?"*, *"Anything on Friday?"* or *"What do I have this weekend?"* reads every calendar exposed to Assist for exactly those days, whole days (an event earlier today still counts as today's), and lists each event with its own date, so one day's events can't be read out as another's. Name a calendar to read only that one. Home Assistant's own calendar tool, which can only read today from now or the next seven days, is left out while this one is on.
 
 ### Find my phone
 
