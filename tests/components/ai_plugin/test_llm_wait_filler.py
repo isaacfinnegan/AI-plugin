@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from custom_components.ai_plugin.const import CONF_LLM_WAIT_FILLER
+from custom_components.ai_plugin.const import CONF_LLM_WAIT_FILLER, CONF_LLM_WAIT_FILLER_TEXT
 from custom_components.ai_plugin.orchestrator import core
 from custom_components.ai_plugin.exceptions import OrchestratorError
 
@@ -30,12 +30,15 @@ class _VoiceOrchestrator:
         return "The answer."
 
 
-def _entity(hass, *, enabled: bool, orchestrator):
+def _entity(hass, *, enabled: bool, orchestrator, text=None):
     from custom_components.ai_plugin.conversation import AIPluginConversationEntity
 
     entity = AIPluginConversationEntity.__new__(AIPluginConversationEntity)
     entity.hass = hass
-    entity._entry = _make_mock_entry({CONF_LLM_WAIT_FILLER: enabled})
+    options = {CONF_LLM_WAIT_FILLER: enabled}
+    if text is not None:
+        options[CONF_LLM_WAIT_FILLER_TEXT] = text
+    entity._entry = _make_mock_entry(options)
     entity._attr_unique_id = "test"
     entity._orchestrator = orchestrator
     entity._cancel_follow_up = MagicMock()
@@ -642,3 +645,42 @@ def test_en_translation_matches_strings_for_the_wait_filler() -> None:
                 == strings[flow]["step"]["advanced"][section][key]
             )
     assert en == strings
+
+
+async def test_the_configured_wording_is_spoken(hass) -> None:
+    from homeassistant.components.conversation import ChatLog
+
+    entity = _entity(hass, enabled=True, orchestrator=_VoiceOrchestrator(), text="One moment sir.")
+    chat_log = ChatLog("filler-conversation")
+    events = []
+    chat_log.delta_listener = lambda log, delta: events.append(delta)
+
+    await entity._async_handle_message(_input(), chat_log)
+
+    assert events[0]["content"] == "One moment sir. ".ljust(61) + "\n\n"
+
+
+@pytest.mark.parametrize(
+    ("configured", "expected"),
+    [
+        (None, "Okay, one moment."),
+        ("", "Okay, one moment."),
+        ("   ", "Okay, one moment."),
+        (42, "Okay, one moment."),
+        ("  Hang on,\n  a second.  ", "Hang on, a second."),
+    ],
+)
+def test_the_wording_is_cleaned_and_padded(configured, expected) -> None:
+    from custom_components.ai_plugin.conversation import _wait_filler
+
+    filler = _wait_filler(configured)
+    assert filler.rstrip() == expected
+    assert filler.endswith("\n\n")
+    assert len(filler) >= 63
+
+
+def test_a_long_wording_is_kept_whole() -> None:
+    from custom_components.ai_plugin.conversation import _wait_filler
+
+    text = "Please give me a moment while I look that up in the house and on the web."
+    assert _wait_filler(text) == text + " \n\n"

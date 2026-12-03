@@ -37,6 +37,7 @@ from ..const import (
     CONF_MAX_TOOL_ITERATIONS,
     CONF_KEEP_ALIVE,
     CONF_LLM_WAIT_FILLER,
+    CONF_LLM_WAIT_FILLER_TEXT,
     CONF_PRUNE_TOOL_SCHEMAS,
     CONF_RESPONSE_TIMEOUT,
     CONF_OFFLINE_FALLBACK,
@@ -67,6 +68,7 @@ from ..const import (
     DEFAULT_MAX_TOOL_ITERATIONS,
     DEFAULT_KEEP_ALIVE,
     DEFAULT_LLM_WAIT_FILLER,
+    DEFAULT_LLM_WAIT_FILLER_TEXT,
     DEFAULT_PRUNE_TOOL_SCHEMAS,
     DEFAULT_RESPONSE_TIMEOUT,
     DEFAULT_OFFLINE_FALLBACK,
@@ -245,6 +247,10 @@ def _advanced_schema(current: dict[str, Any], hass: Any) -> vol.Schema:
                 CONF_LLM_WAIT_FILLER,
                 default=current.get(CONF_LLM_WAIT_FILLER, DEFAULT_LLM_WAIT_FILLER),
             ): selector.BooleanSelector(),
+            vol.Optional(
+                CONF_LLM_WAIT_FILLER_TEXT,
+                default=current.get(CONF_LLM_WAIT_FILLER_TEXT, DEFAULT_LLM_WAIT_FILLER_TEXT),
+            ): selector.TextSelector(),
             vol.Optional(
                 CONF_CONTINUE_CONVERSATION,
                 default=follow_up_mode(current),
