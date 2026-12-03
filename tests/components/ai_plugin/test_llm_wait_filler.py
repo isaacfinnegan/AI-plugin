@@ -80,12 +80,12 @@ async def test_filler_is_one_transient_event_not_history_or_model_input(hass) ->
     assert [event[1] for event in events] == [
         {
             "role": "assistant",
-            "content": ("Okay, one moment. ".ljust(61) + "\n\n"),
+            "content": ("One moment sir. ".ljust(61) + "\n\n"),
         },
     ]
     filler = events[0][1]
     assert filler["role"] == "assistant"
-    assert filler["content"].startswith("Okay, one moment.")
+    assert filler["content"].startswith("One moment sir.")
     assert len(filler["content"]) > 60
     assert filler["content"].endswith("\n\n")
     assert chat_log.content == [{"role": "assistant", "content": "The answer."}]
@@ -150,13 +150,13 @@ async def test_pipeline_listener_gets_filler_then_final_stream_ends(hass) -> Non
     assert [
         event["content"] for event in chat_log.pipeline_events if "content" in event
     ] == [
-        ("Okay, one moment. ".ljust(61) + "\n\n"),
+        ("One moment sir. ".ljust(61) + "\n\n"),
         "The final answer.",
     ]
     assert chat_log.stream_finished is True
     assert chat_log.content == [{"role": "assistant", "content": "The final answer."}]
     assert entity._recent_replies_for("satellite-device") == [
-        ("Okay, one moment. ".ljust(61) + "\n\n"), "The final answer."
+        ("One moment sir. ".ljust(61) + "\n\n"), "The final answer."
     ]
 
 
@@ -226,7 +226,7 @@ async def test_buffered_provider_error_reaches_the_same_tts_stream(hass) -> None
     error = result.response.speech["plain"]["speech"]
     assert "provider unavailable" in error
     assert [event.get("content") for event in chat_log.pipeline_events if "content" in event] == [
-        ("Okay, one moment. ".ljust(61) + "\n\n"),
+        ("One moment sir. ".ljust(61) + "\n\n"),
         error,
     ]
     assert chat_log.content == [{"role": "assistant", "content": error}]
@@ -254,7 +254,7 @@ async def test_streaming_provider_final_is_not_duplicated_after_filler(hass) -> 
     assert chat_log.deltas == ["The streamed answer."]
     assert chat_log.content == [{"role": "assistant", "content": "The streamed answer."}]
     assert [event["content"] for event in events] == [
-        ("Okay, one moment. ".ljust(61) + "\n\n"),
+        ("One moment sir. ".ljust(61) + "\n\n"),
     ]
 
 

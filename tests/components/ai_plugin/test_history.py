@@ -99,7 +99,7 @@ async def test_capture_stream_and_safe_failure(hass):
     turn = store.get_group(group["group_id"])["turns"][0]
     assert turn["state"] == "completed"
     assert turn["final"] == "The answer."
-    assert "Okay, one moment." in turn["partial"]
+    assert "One moment sir." in turn["partial"]
     orch.async_process.side_effect = OrchestratorError("SECRET_CANARY")
     await entity._async_handle_message(_input(), ChatLog("filler-conversation"))
     turn = store.get_group(group["group_id"])["turns"][-1]

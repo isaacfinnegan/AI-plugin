@@ -1108,7 +1108,7 @@ class AIPluginConversationEntity(conversation.ConversationEntity):
                 # 61 characters clears HA's current streaming-TTS threshold.
                 # Do not use async_add_delta_content_stream here: it would put
                 # this preamble in the model-visible chat history.
-                filler = "Okay, one moment. ".ljust(61) + "\n\n"
+                filler = "One moment sir. ".ljust(61) + "\n\n"
                 delta_listener(chat_log, {
                     "role": "assistant",
                     "content": filler,
